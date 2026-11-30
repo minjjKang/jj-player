@@ -99,6 +99,36 @@ class GestureControllerTest {
     }
 
     @Test
+    fun `horizontal swipes seek proportionally in both directions on a short video`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot(posMs = 4_000L, durationMs = 8_000L)
+
+        ctrl.onDown(500f, 250f, snap)
+        ctrl.onMove(625f, 250f, snap)
+        assertEquals(4_250L, cb.lastPreviewMs)
+
+        ctrl.onMove(375f, 250f, snap)
+        assertEquals(3_750L, cb.lastPreviewMs)
+        ctrl.onUp(375f, 250f)
+        assertEquals(3_750L, cb.lastCommitMs)
+    }
+
+    @Test
+    fun `horizontal swipes respect the configured range limit on a long video`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb, GestureConfig(seekRangeMs = 30_000L))
+        val snap = defaultSnapshot(posMs = 180_000L, durationMs = 360_000L)
+
+        ctrl.onDown(400f, 250f, snap)
+        ctrl.onMove(650f, 250f, snap)
+        ctrl.onUp(650f, 250f)
+
+        assertEquals(187_500L, cb.lastPreviewMs)
+        assertEquals(187_500L, cb.lastCommitMs)
+    }
+
+    @Test
     fun `single tap toggles overlay immediately and double tap reverts initial toggle`() {
         val cb = RecordingCallback()
         val ctrl = createController(cb)

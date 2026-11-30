@@ -322,8 +322,8 @@ private fun SettingsScreen(
                 onClick = { choiceDialog = ActiveChoiceDialog.SEEK_PREVIEW_MODE }
             )
             ClickableSettingRow(
-                title = "탐색 기본 범위 (화면 전체 너비)",
-                summary = "${settings.seekRangeSeconds}초",
+                title = stringResource(R.string.swipe_seek_range),
+                summary = stringResource(R.string.swipe_seek_range_summary, settings.seekRangeSeconds),
                 onClick = { choiceDialog = ActiveChoiceDialog.SEEK_RANGE }
             )
             SwitchSettingRow(
@@ -584,8 +584,10 @@ private fun SettingsScreen(
         )
 
         ActiveChoiceDialog.SEEK_RANGE -> SingleChoiceDialog(
-            title = "탐색 기본 범위 (화면 너비)",
-            options = listOf(30, 60, 120, 180, 300, 600).map { it.toString() to "${it}초" },
+            title = stringResource(R.string.swipe_seek_range),
+            options = listOf(30, 60, 120, 180, 300, 600).map {
+                it.toString() to stringResource(R.string.swipe_seek_range_seconds, it)
+            },
             selected = settings.seekRangeSeconds.toString(),
             onSelect = { v -> onUpdate { it.copy(seekRangeSeconds = v.toIntOrNull() ?: 120) } },
             onDismiss = { choiceDialog = null }

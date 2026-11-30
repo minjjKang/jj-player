@@ -6,6 +6,9 @@
     <string name="seek_preview_mode">탐색 중 영상 표시</string>
     <string name="seek_preview_thumbnail">재생 중 썸네일 표시</string>
     <string name="seek_preview_real_time">실시간 이동</string>
+    <string name="swipe_seek_range">좌우 스와이프 탐색 범위</string>
+    <string name="swipe_seek_range_summary">화면 전체 너비 기준 최대 %1$d초 · 영상 길이에 따라 자동 조절</string>
+    <string name="swipe_seek_range_seconds">%1$d초</string>
     <string name="settings_exported_toast">설정을 JSON으로 내보냈습니다</string>
     <string name="settings_imported_toast">설정을 가져왔습니다</string>
     <string name="settings_import_failed_toast">올바른 설정 JSON 파일이 아닙니다</string>

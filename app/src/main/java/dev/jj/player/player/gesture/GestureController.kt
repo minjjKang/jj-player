@@ -306,7 +306,9 @@ class GestureController(
 
     private fun updateSeek(x: Float) {
         val fraction = (x - anchorX) / viewWidth
-        val deltaFromAnchor = (fraction * config.seekRangeMs * PrecisionLevel.NORMAL.multiplier).toLong()
+        val durationBasedRangeMs = (seekDurationMs / 4).coerceAtLeast(1L)
+        val fullWidthSeekMs = minOf(durationBasedRangeMs, config.seekRangeMs)
+        val deltaFromAnchor = (fraction * fullWidthSeekMs).toLong()
         val rawTarget = anchorTimeMs + deltaFromAnchor
         val clamped = rawTarget.coerceIn(0L, seekDurationMs.coerceAtLeast(0L))
 
