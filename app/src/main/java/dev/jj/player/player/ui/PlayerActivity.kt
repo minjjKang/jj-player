@@ -1,0 +1,2355 @@
+package dev.jj.player.player.ui
+
+import android.app.PictureInPictureParams
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Rational
+import android.view.HapticFeedbackConstants
+import android.view.OrientationEventListener
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import dev.jj.player.R
+import dev.jj.player.data.AppDatabase
+import dev.jj.player.data.AppSettings
+import dev.jj.player.data.EndBehavior
+import dev.jj.player.data.MediaStateEntity
+import dev.jj.player.data.MediaStateRepository
+import dev.jj.player.data.ResumeMode
+import dev.jj.player.data.SeekPreviewMode
+import dev.jj.player.data.SettingsRepository
+import dev.jj.player.entry.IntentParser
+import dev.jj.player.entry.PlayRequest
+import dev.jj.player.media.FolderPlaylist
+import dev.jj.player.media.UriResolver
+import dev.jj.player.settings.SettingsActivity
+import dev.jj.player.player.engine.ActiveVlcDialog
+import dev.jj.player.player.engine.AspectMode
+import dev.jj.player.player.engine.DecoderMode
+import dev.jj.player.player.engine.PlayerEngine
+import dev.jj.player.player.engine.PlayerState
+import dev.jj.player.player.engine.TrackInfo
+import dev.jj.player.player.gesture.BrightnessController
+import dev.jj.player.player.gesture.GestureCallback
+import dev.jj.player.player.gesture.GestureConfig
+import dev.jj.player.player.gesture.GestureController
+import dev.jj.player.player.gesture.GestureHudState
+import dev.jj.player.player.gesture.HapticCue
+import dev.jj.player.player.gesture.PlaybackSnapshot
+import dev.jj.player.player.gesture.PrecisionLevel
+import dev.jj.player.player.gesture.SeekBarPrecisionController
+import dev.jj.player.player.gesture.SeekScrubber
+import dev.jj.player.player.gesture.SeekThumbnailExtractor
+import dev.jj.player.player.gesture.VolumeController
+import dev.jj.player.player.service.PlaybackService
+import dev.jj.player.subtitle.PreparedSubtitle
+import dev.jj.player.subtitle.SubtitlePreprocessor
+import dev.jj.player.subtitle.SubtitleResolver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.util.Locale
+import kotlin.math.abs
+
+private data class ResumePrompt(
+    val request: PlayRequest,
+    val savedState: MediaStateEntity
+)
+
+class PlayerActivity : ComponentActivity() {
+
+    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var repository: MediaStateRepository
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var brightnessController: BrightnessController
+    private lateinit var volumeController: VolumeController
+
+    private val engineFlow = MutableStateFlow<PlayerEngine?>(null)
+    private var serviceBinder: PlaybackService.LocalBinder? = null
+    private var serviceBound = false
+    private var pendingRequest: PlayRequest? = null
+    private var attachedLayout: VLCVideoLayout? = null
+
+    private var transientInfoMsg by mutableStateOf<String?>(null)
+    private var transientInfoJob: Job? = null
+    private var uiShowPipPrompt by mutableStateOf(false)
+    private var pendingPipPromptOnResume by mutableStateOf(false)
+    private var pipPromptTriggeredByButton by mutableStateOf(false)
+    private var manualOrientationLock: Int? = null
+    private var deviceMatchedManualLock: Boolean = false
+    private var orientationListener: OrientationEventListener? = null
+
+    private var uiResumePrompt by mutableStateOf<ResumePrompt?>(null)
+    private var uiPreparedSubtitles by mutableStateOf<List<PreparedSubtitle>>(emptyList())
+    private var uiPlaylist by mutableStateOf<FolderPlaylist?>(null)
+    private var uiInPipMode by mutableStateOf(false)
+    private var uiAbStartMs by mutableStateOf<Long?>(null)
+    private var uiAbEndMs by mutableStateOf<Long?>(null)
+    private var uiSleepRemainingSec by mutableStateOf<Int?>(null)
+    private var sleepTimerJob: Job? = null
+    private var currentRequest by mutableStateOf<PlayRequest?>(null)
+    private var currentSettings by mutableStateOf(AppSettings())
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? PlaybackService.LocalBinder ?: return
+            serviceBinder = binder
+            val engine = binder.consumePendingConfigIfAny()
+            serviceBound = true
+            engineFlow.value = engine
+            attachedLayout?.let { engine.attachVideoLayout(it) }
+            pendingRequest?.let { req ->
+                pendingRequest = null
+                prepareAndOpen(engine, req)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            serviceBound = false
+            serviceBinder = null
+            engineFlow.value = null
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        hideSystemBars()
+
+        repository = MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao())
+        settingsRepository = SettingsRepository.getInstance(this)
+        brightnessController = BrightnessController(this)
+
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val sensorOri = classifySensorOrientation(orientation) ?: return
+                val locked = manualOrientationLock ?: return
+                if (sensorOri == locked) {
+                    deviceMatchedManualLock = true
+                } else if (deviceMatchedManualLock) {
+                    manualOrientationLock = null
+                    deviceMatchedManualLock = false
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            settingsRepository.settings.collect { loaded ->
+                currentSettings = loaded
+                applyWindowSettings(loaded)
+                val keystorePath = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
+                serviceBinder?.applySettingsConfig(loaded.toVlcEngineConfig(keystorePath))
+            }
+        }
+        val audioManager = getSystemService(AudioManager::class.java)
+        volumeController = VolumeController(
+            audioManager = audioManager,
+            setSoftwareVolume = { pct -> engineFlow.value?.setSoftwareVolume(pct) },
+            getSoftwareVolume = { engineFlow.value?.getSoftwareVolume() ?: 100 }
+        )
+
+        val initialRequest = IntentParser.parse(intent)
+        if (initialRequest == null) {
+            Toast.makeText(this, R.string.invalid_intent_toast, Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        pendingRequest = initialRequest
+
+        val serviceIntent = Intent(this, PlaybackService::class.java)
+        startService(serviceIntent)
+        bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+
+        lifecycleScope.launch {
+            while (true) {
+                delay(5_000L)
+                val engine = engineFlow.value
+                if (engine != null && engine.state.value.isPlaying) {
+                    persistCurrentState(engine.state.value)
+                }
+            }
+        }
+
+        setContent {
+            val engine = engineFlow.collectAsStateWithLifecycle().value
+            val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
+            val activeDialog = engine?.activeDialog?.collectAsStateWithLifecycle()?.value
+
+            LaunchedEffect(playerState.fallbackNotice) {
+                val notice = playerState.fallbackNotice ?: return@LaunchedEffect
+                Toast.makeText(this@PlayerActivity, notice, Toast.LENGTH_SHORT).show()
+                engine?.clearFallbackNotice()
+            }
+
+            // A-B repeat loop
+            LaunchedEffect(playerState.positionMs, uiAbStartMs, uiAbEndMs, playerState.isPlaying) {
+                val a = uiAbStartMs
+                val b = uiAbEndMs
+                if (a != null && b != null && b > a && playerState.isPlaying && playerState.positionMs >= b) {
+                    engine?.seekTo(a, fast = false)
+                }
+            }
+
+            // End of playback behavior
+            LaunchedEffect(playerState.ended) {
+                if (!playerState.ended) return@LaunchedEffect
+                when (currentSettings.endBehavior) {
+                    EndBehavior.REPEAT_ONE -> {
+                        engine?.seekTo(0L, fast = false)
+                        engine?.play()
+                    }
+                    EndBehavior.NEXT -> {
+                        if (uiPlaylist?.hasNext == true) {
+                            playRelativeFromPlaylist(1)
+                        } else {
+                            finishWithOptionalResult("playback_completion")
+                        }
+                    }
+                    EndBehavior.CLOSE -> {
+                        finishWithOptionalResult("playback_completion")
+                    }
+                }
+            }
+
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                val headers = buildMap {
+                    val ua = currentRequest?.httpUserAgent?.takeIf { it.isNotBlank() }
+                        ?: currentSettings.userAgent.takeIf { it.isNotBlank() }
+                    if (ua != null) put("User-Agent", ua)
+                    currentRequest?.httpReferer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                }
+                PlayerGestureScreen(
+                    state = playerState,
+                    engine = engine,
+                    appSettings = currentSettings,
+                    httpHeaders = headers,
+                    inPipMode = uiInPipMode,
+                    hasPrevious = uiPlaylist?.hasPrevious == true,
+                    hasNext = uiPlaylist?.hasNext == true,
+                    abStartMs = uiAbStartMs,
+                    abEndMs = uiAbEndMs,
+                    sleepTimerRemainingSec = uiSleepRemainingSec,
+                    transientInfoMsg = transientInfoMsg,
+                    showPipPrompt = uiShowPipPrompt,
+                    resumePrompt = uiResumePrompt,
+                    preparedSubtitles = uiPreparedSubtitles,
+                    activeDialog = activeDialog,
+                    brightnessController = brightnessController,
+                    volumeController = volumeController,
+                    onAttachSurface = { layout ->
+                        attachedLayout = layout
+                        engine?.attachVideoLayout(layout)
+                    },
+                    onSystemBarsHide = ::hideSystemBars,
+                    onBack = {
+                        engine?.state?.value?.let(::persistCurrentState)
+                        finishWithOptionalResult("user")
+                    },
+                    onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
+                    onTogglePlayPause = { engine?.togglePlayPause() },
+                    onSeekDelta = { delta -> engine?.seekBy(delta) },
+                    onSeekCommit = { pos ->
+                        engine?.seekTo(pos, fast = false)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onPreviousVideo = { playRelativeFromPlaylist(-1) },
+                    onNextVideo = { playRelativeFromPlaylist(1) },
+                    onEnterPip = ::handlePipButton,
+                    onRespondPipPrompt = { enable ->
+                        uiShowPipPrompt = false
+                        val launchPip = pipPromptTriggeredByButton && enable
+                        pipPromptTriggeredByButton = false
+                        lifecycleScope.launch {
+                            settingsRepository.update {
+                                it.copy(pipPromptAnswered = true, autoEnterPip = enable)
+                            }
+                        }
+                        if (launchPip) {
+                            tryEnterPip()
+                        }
+                    },
+                    onDismissPipPrompt = {
+                        uiShowPipPrompt = false
+                        pipPromptTriggeredByButton = false
+                    },
+                    onCycleAspect = {
+                        val current = engine?.state?.value ?: return@PlayerGestureScreen
+                        val nextAspect = current.aspectMode.next()
+                        engine.setAspectMode(nextAspect)
+                        showTransientInfo(nextAspect.label)
+                    },
+                    onToggleRotation = ::toggleOneShotOrientation,
+                    onSetRate = { rate ->
+                        engine?.setRate(rate)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onAdjustAudioDelayUs = { delayUs ->
+                        engine?.setAudioDelayUs(delayUs)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onSetAbStart = {
+                        uiAbStartMs = playerState.positionMs
+                        if (uiAbEndMs != null && uiAbEndMs!! <= uiAbStartMs!!) uiAbEndMs = null
+                    },
+                    onSetAbEnd = {
+                        val start = uiAbStartMs
+                        val cur = playerState.positionMs
+                        if (start == null) {
+                            uiAbStartMs = 0L
+                        }
+                        if (cur > (uiAbStartMs ?: 0L)) {
+                            uiAbEndMs = cur
+                        }
+                    },
+                    onClearAb = {
+                        uiAbStartMs = null
+                        uiAbEndMs = null
+                    },
+                    onSetSleepTimerMinutes = ::startOrCancelSleepTimer,
+                    onTakeScreenshot = ::captureScreenshot,
+                    onOpenSettings = {
+                        startActivity(Intent(this@PlayerActivity, SettingsActivity::class.java))
+                    },
+                    onSelectAudioTrack = { id ->
+                        engine?.selectAudioTrack(id)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onSelectSubtitleTrack = { id ->
+                        engine?.selectSubtitleTrack(id)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onOpenExternalSubtitle = { subUri ->
+                        val currentEngine = engine ?: return@PlayerGestureScreen
+                        lifecycleScope.launch {
+                            val prepared = withContext(Dispatchers.IO) {
+                                SubtitlePreprocessor.prepare(
+                                    context = this@PlayerActivity,
+                                    sourceUri = subUri,
+                                    preferredSmiClass = currentSettings.preferredSmiClass,
+                                    fallbackCharset = currentSettings.fallbackEncoding
+                                )
+                            } ?: return@launch
+                            uiPreparedSubtitles = listOf(prepared)
+                            currentEngine.addExternalSubtitle(
+                                uri = prepared.playbackUri,
+                                select = true,
+                                sourceUri = prepared.sourceUri
+                            )
+                            persistCurrentState(currentEngine.state.value)
+                        }
+                    },
+                    onSelectSmiClass = { className ->
+                        val currentEngine = engine ?: return@PlayerGestureScreen
+                        val targetSource = uiPreparedSubtitles.firstOrNull { it.smiClasses.isNotEmpty() }?.sourceUri
+                            ?: return@PlayerGestureScreen
+                        lifecycleScope.launch {
+                            val prepared = withContext(Dispatchers.IO) {
+                                SubtitlePreprocessor.prepare(
+                                    context = this@PlayerActivity,
+                                    sourceUri = targetSource,
+                                    preferredSmiClass = className,
+                                    fallbackCharset = currentSettings.fallbackEncoding
+                                )
+                            } ?: return@launch
+                            uiPreparedSubtitles = listOf(prepared)
+                            currentEngine.addExternalSubtitle(
+                                uri = prepared.playbackUri,
+                                select = true,
+                                sourceUri = prepared.sourceUri
+                            )
+                            persistCurrentState(currentEngine.state.value)
+                        }
+                    },
+                    onAdjustSubtitleDelayUs = { nextDelayUs ->
+                        engine?.setSubtitleDelayUs(nextDelayUs)
+                        engine?.state?.value?.let(::persistCurrentState)
+                    },
+                    onResumeChoice = { resume ->
+                        val prompt = uiResumePrompt ?: return@PlayerGestureScreen
+                        uiResumePrompt = null
+                        val currentEngine = engineFlow.value ?: return@PlayerGestureScreen
+                        openWithSavedState(
+                            engine = currentEngine,
+                            request = prompt.request,
+                            saved = prompt.savedState,
+                            startPositionMs = if (resume) prompt.savedState.positionMs else 0L
+                        )
+                    },
+                    onDismissError = { engine?.clearError() },
+                    onRetryPlayback = { engine?.retryCurrent() },
+                    onSubmitLogin = { u, p, store -> engine?.submitLoginDialog(u, p, store) },
+                    onPostQuestionAction = { which -> engine?.postQuestionDialogAction(which) },
+                    onDismissVlcDialog = { engine?.dismissVlcDialog() }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val req = IntentParser.parse(intent) ?: return
+        val engine = engineFlow.value
+        if (engine != null) {
+            persistCurrentState(engine.state.value)
+            prepareAndOpen(engine, req)
+        } else {
+            pendingRequest = req
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        orientationListener?.enable()
+        val engine = engineFlow.value
+        val layout = attachedLayout
+        if (engine != null && layout != null) {
+            engine.onForeground(layout)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingPipPromptOnResume && !currentSettings.pipPromptAnswered) {
+            pendingPipPromptOnResume = false
+            pipPromptTriggeredByButton = false
+            uiShowPipPrompt = true
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (!isInPictureInPictureMode && !isInMultiWindowMode && !currentSettings.backgroundPlayback) {
+            engineFlow.value?.pause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        orientationListener?.disable()
+        val engine = engineFlow.value
+        if (engine != null) {
+            persistCurrentState(engine.state.value)
+            if (!isInPictureInPictureMode) {
+                engine.onBackground(keepAudioPlaying = currentSettings.backgroundPlayback)
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (engineFlow.value?.state?.value?.isPlaying == true) {
+            if (currentSettings.pipPromptAnswered) {
+                if (currentSettings.autoEnterPip) {
+                    tryEnterPip()
+                }
+            } else {
+                pendingPipPromptOnResume = true
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        uiInPipMode = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            hideSystemBars()
+        }
+    }
+
+    override fun onDestroy() {
+        sleepTimerJob?.cancel()
+        transientInfoJob?.cancel()
+        orientationListener?.disable()
+        val engine = engineFlow.value
+        if (engine != null) {
+            persistCurrentState(engine.state.value)
+            engine.detachVideoLayout()
+            if (isFinishing) {
+                engine.stop()
+            }
+        }
+        if (serviceBound) {
+            unbindService(serviceConnection)
+            serviceBound = false
+        }
+        if (isFinishing) {
+            stopService(Intent(this, PlaybackService::class.java))
+        }
+        super.onDestroy()
+    }
+
+    private fun prepareAndOpen(engine: PlayerEngine, request: PlayRequest) {
+        currentRequest = request
+        uiAbStartMs = null
+        uiAbEndMs = null
+        val fromStart = intent.getBooleanExtra("from_start", false)
+        lifecycleScope.launch {
+            val loadedSettings = settingsRepository.current()
+            currentSettings = loadedSettings
+            applyWindowSettings(loadedSettings)
+
+            uiPlaylist = withContext(Dispatchers.IO) {
+                if (request.playlistUris.isNotEmpty()) {
+                    FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
+                } else {
+                    UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
+                        ?.let(FolderPlaylist::fromLocalFile)
+                }
+            }
+
+            val activeEngine = serviceBinder?.consumePendingConfigIfAny()?.also { switched ->
+                if (switched !== engine) {
+                    engineFlow.value = switched
+                    attachedLayout?.let { switched.attachVideoLayout(it) }
+                }
+            } ?: engine
+
+            val saved = if (loadedSettings.rememberPerFileState) repository.getState(request.uri) else null
+            val hasResumePoint = !fromStart && request.startPositionMs == 0L && MediaStateRepository.shouldPromptResume(saved)
+
+            if (hasResumePoint) {
+                when (loadedSettings.resumeMode) {
+                    ResumeMode.ASK -> {
+                        uiResumePrompt = ResumePrompt(request = request, savedState = saved!!)
+                    }
+                    ResumeMode.ALWAYS -> {
+                        openWithSavedState(
+                            engine = activeEngine,
+                            request = request,
+                            saved = saved,
+                            settings = loadedSettings,
+                            startPositionMs = saved!!.positionMs
+                        )
+                    }
+                    ResumeMode.NEVER -> {
+                        openWithSavedState(
+                            engine = activeEngine,
+                            request = request,
+                            saved = saved,
+                            settings = loadedSettings,
+                            startPositionMs = 0L
+                        )
+                    }
+                }
+            } else {
+                openWithSavedState(
+                    engine = activeEngine,
+                    request = request,
+                    saved = saved,
+                    settings = loadedSettings,
+                    startPositionMs = request.startPositionMs
+                )
+            }
+        }
+    }
+
+    private fun openWithSavedState(
+        engine: PlayerEngine,
+        request: PlayRequest,
+        saved: MediaStateEntity?,
+        settings: AppSettings = currentSettings,
+        startPositionMs: Long
+    ) {
+        val decoderMode = request.decoderMode
+            ?: saved?.decoderMode?.let { DecoderMode.fromNameOrDefault(it) }
+            ?: DecoderMode.fromNameOrDefault(settings.defaultDecoderMode)
+        val aspectMode = saved?.aspectMode?.let { AspectMode.fromNameOrDefault(it) }
+            ?: AspectMode.fromNameOrDefault(settings.defaultAspectMode)
+        val rate = saved?.playbackRate ?: 1f
+        val title = request.title ?: request.uri.lastPathSegment ?: request.uri.toString()
+
+        lifecycleScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                val rawCandidates = linkedSetOf<Uri>()
+                saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
+                }
+                rawCandidates.addAll(request.subtitleUris)
+                if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
+                    UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
+                        SubtitleResolver.findMatchingSubtitles(localFile)
+                            .take(3)
+                            .forEach { rawCandidates.add(Uri.fromFile(it)) }
+                    }
+                }
+                rawCandidates.mapNotNull { candidate ->
+                    SubtitlePreprocessor.prepare(
+                        context = this@PlayerActivity,
+                        sourceUri = candidate,
+                        preferredSmiClass = settings.preferredSmiClass,
+                        fallbackCharset = settings.fallbackEncoding
+                    )
+                }
+            }
+
+            uiPreparedSubtitles = prepared
+            engine.open(
+                uri = request.uri,
+                title = title,
+                startPositionMs = startPositionMs,
+                decoderMode = decoderMode,
+                aspectMode = aspectMode,
+                playbackRate = rate,
+                subtitleUris = prepared.map { it.playbackUri },
+                preferredAudioTrackId = saved?.audioTrackId?.takeIf { it >= 0 },
+                preferredSubtitleTrackId = saved?.subtitleTrackId?.takeIf { it >= 0 },
+                spuDelayUs = saved?.spuDelayUs ?: 0L,
+                audioDelayUs = saved?.audioDelayUs ?: 0L,
+                externalSubtitleUri = prepared.firstOrNull()?.sourceUri,
+                httpUserAgent = request.httpUserAgent,
+                httpReferer = request.httpReferer
+            )
+        }
+    }
+
+    private fun playRelativeFromPlaylist(offset: Int) {
+        val playlist = uiPlaylist ?: return
+        val nextList = if (offset < 0) playlist.previous() else playlist.next()
+        val item = nextList?.current() ?: return
+        val engine = engineFlow.value ?: return
+        persistCurrentState(engine.state.value)
+        uiPlaylist = nextList
+        val nextReq = PlayRequest(
+            uri = item.uri,
+            title = item.title,
+            startPositionMs = 0L,
+            decoderMode = null,
+            subtitleUris = emptyList()
+        )
+        currentRequest = nextReq
+        uiAbStartMs = null
+        uiAbEndMs = null
+        openWithSavedState(
+            engine = engine,
+            request = nextReq,
+            saved = null,
+            startPositionMs = 0L
+        )
+    }
+
+    private fun finishWithOptionalResult(endBy: String) {
+        val req = currentRequest
+        if (req?.returnResult == true) {
+            val st = engineFlow.value?.state?.value
+            val resultIntent = Intent().apply {
+                putExtra("position", (st?.positionMs ?: 0L).toInt())
+                putExtra("duration", (st?.durationMs ?: 0L).toInt())
+                putExtra("end_by", endBy)
+            }
+            setResult(RESULT_OK, resultIntent)
+        }
+        finish()
+    }
+
+    private fun tryEnterPip() {
+        val meta = engineFlow.value?.state?.value?.videoMeta
+        val ratio = if (meta != null && meta.width > 0 && meta.height > 0) {
+            Rational(meta.width.coerceIn(1, 4096), meta.height.coerceIn(1, 4096))
+        } else {
+            Rational(16, 9)
+        }
+        runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(ratio)
+                .build()
+            enterPictureInPictureMode(params)
+        }
+    }
+
+    private fun startOrCancelSleepTimer(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            uiSleepRemainingSec = null
+            return
+        }
+        uiSleepRemainingSec = minutes * 60
+        sleepTimerJob = lifecycleScope.launch {
+            while ((uiSleepRemainingSec ?: 0) > 0) {
+                delay(1_000L)
+                uiSleepRemainingSec = (uiSleepRemainingSec ?: 1) - 1
+            }
+            uiSleepRemainingSec = null
+            engineFlow.value?.pause()
+            Toast.makeText(this@PlayerActivity, R.string.sleep_timer_ended_toast, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun captureScreenshot() {
+        val layout = attachedLayout
+        val surface = layout?.let(::findSurfaceView)
+        if (surface == null || surface.width <= 0 || surface.height <= 0) {
+            Toast.makeText(this, R.string.screenshot_failed_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bitmap = Bitmap.createBitmap(surface.width, surface.height, Bitmap.Config.ARGB_8888)
+        PixelCopy.request(
+            surface,
+            bitmap,
+            { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    saveScope.launch {
+                        val saved = saveScreenshotBitmap(bitmap)
+                        bitmap.recycle()
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@PlayerActivity,
+                                if (saved) R.string.screenshot_saved_toast else R.string.screenshot_failed_toast,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } else {
+                    bitmap.recycle()
+                    Toast.makeText(this, R.string.screenshot_failed_toast, Toast.LENGTH_SHORT).show()
+                }
+            },
+            Handler(Looper.getMainLooper())
+        )
+    }
+
+    private fun findSurfaceView(view: View): SurfaceView? {
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findSurfaceView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun saveScreenshotBitmap(bitmap: Bitmap): Boolean {
+        val filename = "JJPlayer_${System.currentTimeMillis()}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/JJPlayer")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } ?: false
+        }.getOrDefault(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+        }
+        return ok
+    }
+
+    private fun applyWindowSettings(settings: AppSettings) {
+        if (settings.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (settings.useCutoutArea) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                }
+            }
+        }
+    }
+
+    private fun persistCurrentState(state: PlayerState) {
+        val uri = state.uri ?: return
+        val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }?.id ?: -1
+        val selectedSub = state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
+        saveScope.launch {
+            repository.saveProgress(
+                uri = uri,
+                title = state.title.ifBlank { uri.lastPathSegment ?: uri.toString() },
+                durationMs = state.durationMs,
+                positionMs = state.positionMs,
+                decoderMode = state.requestedDecoderMode,
+                aspectMode = state.aspectMode,
+                audioTrackId = selectedAudio,
+                subtitleTrackId = selectedSub,
+                playbackRate = state.playbackRate,
+                spuDelayUs = state.spuDelayUs,
+                audioDelayUs = state.audioDelayUs,
+                externalSubUri = state.externalSubtitleUri?.toString()
+            )
+        }
+    }
+
+    private fun handlePipButton() {
+        if (!currentSettings.pipPromptAnswered) {
+            pipPromptTriggeredByButton = true
+            uiShowPipPrompt = true
+        } else {
+            tryEnterPip()
+        }
+    }
+
+    private fun toggleOneShotOrientation() {
+        if (manualOrientationLock != null) {
+            manualOrientationLock = null
+            deviceMatchedManualLock = false
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            showTransientInfo("기기 회전")
+        } else {
+            val currentOri = resources.configuration.orientation
+            if (currentOri == Configuration.ORIENTATION_LANDSCAPE) {
+                manualOrientationLock = Configuration.ORIENTATION_PORTRAIT
+                deviceMatchedManualLock = false
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                showTransientInfo("세로 전환")
+            } else {
+                manualOrientationLock = Configuration.ORIENTATION_LANDSCAPE
+                deviceMatchedManualLock = false
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                showTransientInfo("가로 전환")
+            }
+        }
+    }
+
+    private fun classifySensorOrientation(angle: Int): Int? = when {
+        angle >= 335 || angle <= 25 || angle in 155..205 -> Configuration.ORIENTATION_PORTRAIT
+        angle in 65..115 || angle in 245..295 -> Configuration.ORIENTATION_LANDSCAPE
+        else -> null
+    }
+
+    private fun showTransientInfo(msg: String) {
+        transientInfoJob?.cancel()
+        transientInfoMsg = msg
+        transientInfoJob = lifecycleScope.launch {
+            delay(1_500L)
+            transientInfoMsg = null
+        }
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+@Composable
+private fun PlayerGestureScreen(
+    state: PlayerState,
+    engine: PlayerEngine?,
+    appSettings: AppSettings,
+    httpHeaders: Map<String, String>,
+    inPipMode: Boolean,
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    abStartMs: Long?,
+    abEndMs: Long?,
+    sleepTimerRemainingSec: Int?,
+    transientInfoMsg: String?,
+    showPipPrompt: Boolean,
+    resumePrompt: ResumePrompt?,
+    preparedSubtitles: List<PreparedSubtitle>,
+    activeDialog: ActiveVlcDialog?,
+    brightnessController: BrightnessController,
+    volumeController: VolumeController,
+    onAttachSurface: (VLCVideoLayout) -> Unit,
+    onSystemBarsHide: () -> Unit,
+    onBack: () -> Unit,
+    onSelectDecoder: (DecoderMode) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekDelta: (Long) -> Unit,
+    onSeekCommit: (Long) -> Unit,
+    onPreviousVideo: () -> Unit,
+    onNextVideo: () -> Unit,
+    onEnterPip: () -> Unit,
+    onRespondPipPrompt: (Boolean) -> Unit,
+    onDismissPipPrompt: () -> Unit,
+    onCycleAspect: () -> Unit,
+    onToggleRotation: () -> Unit,
+    onSetRate: (Float) -> Unit,
+    onAdjustAudioDelayUs: (Long) -> Unit,
+    onSetAbStart: () -> Unit,
+    onSetAbEnd: () -> Unit,
+    onClearAb: () -> Unit,
+    onSetSleepTimerMinutes: (Int?) -> Unit,
+    onTakeScreenshot: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSelectAudioTrack: (Int) -> Unit,
+    onSelectSubtitleTrack: (Int) -> Unit,
+    onOpenExternalSubtitle: (Uri) -> Unit,
+    onSelectSmiClass: (String) -> Unit,
+    onAdjustSubtitleDelayUs: (Long) -> Unit,
+    onResumeChoice: (Boolean) -> Unit,
+    onDismissError: () -> Unit,
+    onRetryPlayback: () -> Unit,
+    onSubmitLogin: (String, String, Boolean) -> Unit,
+    onPostQuestionAction: (Int) -> Unit,
+    onDismissVlcDialog: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current.density
+    val scope = rememberCoroutineScope()
+
+    var overlayVisible by remember { mutableStateOf(true) }
+    var overlayInteractionTick by remember { mutableIntStateOf(0) }
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockButton by remember { mutableStateOf(false) }
+    var hudState by remember { mutableStateOf<GestureHudState?>(null) }
+
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var videoPanX by remember { mutableFloatStateOf(0f) }
+    var videoPanY by remember { mutableFloatStateOf(0f) }
+
+    var showDecoderDialog by remember { mutableStateOf(false) }
+    var showAudioDialog by remember { mutableStateOf(false) }
+    var showSpuDialog by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var showToolsDialog by remember { mutableStateOf(false) }
+    var showRemainingTime by remember { mutableStateOf(false) }
+
+    val uri = state.uri
+    val thumbnailExtractor = if (appSettings.seekPreviewMode == SeekPreviewMode.THUMBNAIL && uri != null) {
+        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope) }
+        DisposableEffect(extractor) {
+            onDispose { extractor.release() }
+        }
+        LaunchedEffect(extractor) { extractor.open(context, uri, httpHeaders) }
+        extractor
+    } else {
+        null
+    }
+    val previewThumbnail = thumbnailExtractor?.thumbnail?.collectAsStateWithLifecycle()?.value
+    val latestThumbnailExtractor by rememberUpdatedState(thumbnailExtractor)
+
+    val openSubtitleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onOpenExternalSubtitle(uri)
+        }
+    }
+
+    val gestureConfig = remember(appSettings) { appSettings.toGestureConfig() }
+    val latestState by rememberUpdatedState(state)
+    val latestSeekPreviewMode by rememberUpdatedState(appSettings.seekPreviewMode)
+    val latestGestureConfig by rememberUpdatedState(gestureConfig)
+    val latestOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
+    val latestOnSeekDelta by rememberUpdatedState(onSeekDelta)
+    val latestOnSeekCommit by rememberUpdatedState(onSeekCommit)
+
+    val activeSeekHud = hudState as? GestureHudState.Seek
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
+    val displayPosMs = when {
+        isScrubbing -> scrubPositionMs
+        activeSeekHud != null -> activeSeekHud.targetMs
+        else -> state.positionMs
+    }
+    val seekScrubber = remember(engine) {
+        SeekScrubber(
+            getVolumePercent = { engine?.getSoftwareVolume() ?: 100 },
+            setVolumePercent = { pct -> engine?.setSoftwareVolume(pct) },
+            performSeek = { targetMs, fast -> engine?.seekTo(targetMs, fast = fast) },
+            isPlaying = { engine?.state?.value?.isPlaying == true },
+            pausePlayback = { engine?.pause() },
+            resumePlayback = { engine?.play() },
+            commitSeek = { latestOnSeekCommit(it) }
+        )
+    }
+    DisposableEffect(seekScrubber) {
+        onDispose { seekScrubber.onCancel() }
+    }
+
+    var activeThumbnailExtractor by remember(engine) { mutableStateOf<SeekThumbnailExtractor?>(null) }
+
+    fun startSeekPreview() {
+        activeThumbnailExtractor = latestThumbnailExtractor
+        seekScrubber.onStart(
+            previewEnabled = latestSeekPreviewMode == SeekPreviewMode.REAL_TIME,
+            isLocalMedia = engine?.isLocalMedia() == true
+        )
+    }
+
+    fun updateSeekPreview(targetMs: Long, precision: PrecisionLevel) {
+        activeThumbnailExtractor?.requestFrame(
+            positionMs = targetMs,
+            exact = engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL
+        )
+        seekScrubber.onUpdate(targetMs, precision)
+    }
+
+    fun clearSeekPreview() {
+        activeThumbnailExtractor?.clearPreview()
+        activeThumbnailExtractor = null
+    }
+
+    fun finishSeekPreview(targetMs: Long) {
+        clearSeekPreview()
+        seekScrubber.onCommit(targetMs)
+    }
+
+    var unlockHideJob by remember { mutableStateOf<Job?>(null) }
+    var singleTapJob by remember { mutableStateOf<Job?>(null) }
+    var doubleTapChainJob by remember { mutableStateOf<Job?>(null) }
+    var longPressJob by remember { mutableStateOf<Job?>(null) }
+
+    val gestureController = remember(engine) {
+        GestureController(
+            config = gestureConfig,
+            callback = object : GestureCallback {
+                override fun onToggleOverlay() {
+                    overlayVisible = !overlayVisible
+                    if (overlayVisible) {
+                        overlayInteractionTick++
+                    } else {
+                        onSystemBarsHide()
+                    }
+                }
+
+                override fun onRevertOverlayToggle() {
+                    overlayVisible = !overlayVisible
+                    if (overlayVisible) {
+                        overlayInteractionTick++
+                    } else {
+                        onSystemBarsHide()
+                    }
+                }
+
+                override fun onTogglePlayPause() {
+                    latestOnTogglePlayPause()
+                }
+
+                override fun onLockedTap() {
+                    showUnlockButton = true
+                    unlockHideJob?.cancel()
+                    unlockHideJob = scope.launch {
+                        delay(2_500L)
+                        showUnlockButton = false
+                    }
+                }
+
+                override fun onSeekStart() {
+                    startSeekPreview()
+                }
+
+                override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) {
+                    updateSeekPreview(targetMs, precision)
+                }
+
+                override fun onSeekCommit(targetMs: Long) {
+                    finishSeekPreview(targetMs)
+                }
+
+                override fun onDoubleTapSeek(deltaMs: Long) {
+                    latestOnSeekDelta(deltaMs)
+                }
+
+                override fun onBrightnessChanged(level: Float) {
+                    brightnessController.applyLevel(level)
+                }
+
+                override fun onVolumeChanged(level: Float) {
+                    volumeController.applyLevel(level)
+                }
+
+                override fun onRateOverrideStart(rate: Float) {
+                    engine?.setRate(rate)
+                }
+
+                override fun onRateOverrideEnd(restoreRate: Float) {
+                    engine?.setRate(restoreRate)
+                }
+
+                override fun onZoomPanChanged(scale: Float, panX: Float, panY: Float) {
+                    zoomScale = scale
+                    videoPanX = panX
+                    videoPanY = panY
+                }
+
+                override fun onHudChanged(hud: GestureHudState?) {
+                    hudState = hud
+                }
+
+                override fun onHaptic(cue: HapticCue) {
+                    val code = when (cue) {
+                        HapticCue.STEP -> HapticFeedbackConstants.CLOCK_TICK
+                        HapticCue.BOUNDARY -> HapticFeedbackConstants.LONG_PRESS
+                    }
+                    view.performHapticFeedback(code)
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(gestureConfig) {
+        gestureController.updateConfig(gestureConfig)
+    }
+
+    LaunchedEffect(isLocked) {
+        gestureController.isLocked = isLocked
+        if (isLocked) {
+            overlayVisible = false
+            showUnlockButton = true
+            unlockHideJob?.cancel()
+            unlockHideJob = scope.launch {
+                delay(2_500L)
+                showUnlockButton = false
+            }
+            onSystemBarsHide()
+        } else {
+            showUnlockButton = false
+        }
+    }
+
+    val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
+        showInfoDialog || showToolsDialog || showPipPrompt ||
+        resumePrompt != null || activeDialog != null || state.errorMessage != null
+
+    LaunchedEffect(inPipMode) {
+        if (inPipMode) {
+            gestureController.onCancel()
+            overlayVisible = false
+            showDecoderDialog = false
+            showAudioDialog = false
+            showSpuDialog = false
+            showInfoDialog = false
+            showToolsDialog = false
+        }
+    }
+
+    LaunchedEffect(
+        overlayVisible,
+        overlayInteractionTick,
+        state.isPlaying,
+        isScrubbing,
+        activeSeekHud != null,
+        anyDialogOpen,
+        appSettings.overlayAutoHideSeconds
+    ) {
+        if (overlayVisible && state.isPlaying && !isScrubbing && activeSeekHud == null && !anyDialogOpen) {
+            delay(appSettings.overlayAutoHideSeconds * 1_000L)
+            overlayVisible = false
+            onSystemBarsHide()
+        }
+    }
+
+    fun currentSnapshot(): PlaybackSnapshot {
+        val current = engine?.state?.value ?: latestState
+        return PlaybackSnapshot(
+            positionMs = current.positionMs,
+            durationMs = current.durationMs,
+            playbackRate = current.playbackRate,
+            brightnessLevel = brightnessController.currentLevel(),
+            volumeLevel = volumeController.currentLevel(),
+            zoomScale = zoomScale,
+            panX = videoPanX,
+            panY = videoPanY
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onSizeChanged { size ->
+                gestureController.updateViewport(size.width.toFloat(), size.height.toFloat(), density)
+            }
+            // Observe interaction on the parent so empty overlay space stays touch-transparent.
+            .pointerInput(inPipMode) {
+                if (inPipMode) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (overlayVisible && !isLocked &&
+                            event.changes.any { it.pressed != it.previousPressed }
+                        ) {
+                            overlayInteractionTick++
+                        }
+                    }
+                }
+            }
+    ) {
+        AndroidView(
+            factory = { ctx -> VLCVideoLayout(ctx).also(onAttachSurface) },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = zoomScale,
+                    scaleY = zoomScale,
+                    translationX = videoPanX,
+                    translationY = videoPanY
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(engine, isLocked, inPipMode) {
+                    if (inPipMode) return@pointerInput
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        singleTapJob?.cancel()
+                        doubleTapChainJob?.cancel()
+                        longPressJob?.cancel()
+
+                        gestureController.onDown(
+                            x = firstDown.position.x,
+                            y = firstDown.position.y,
+                            snapshot = currentSnapshot()
+                        )
+
+                        longPressJob = scope.launch {
+                            delay(latestGestureConfig.longPressTimeoutMs)
+                            gestureController.onLongPressTimeout()
+                        }
+
+                        var wasPinch = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val activeChanges = event.changes.filter { it.pressed }
+                            if (activeChanges.isEmpty()) {
+                                longPressJob?.cancel()
+                                val released = event.changes.lastOrNull()
+                                gestureController.onUp(
+                                    x = released?.position?.x ?: firstDown.position.x,
+                                    y = released?.position?.y ?: firstDown.position.y
+                                )
+                                when (gestureController.state) {
+                                    GestureController.State.TAP_CANDIDATE -> {
+                                        singleTapJob = scope.launch {
+                                            delay(latestGestureConfig.doubleTapTimeoutMs)
+                                            gestureController.onSingleTapTimeout()
+                                        }
+                                    }
+                                    GestureController.State.DOUBLE_TAP_CHAIN -> {
+                                        doubleTapChainJob = scope.launch {
+                                            delay(latestGestureConfig.doubleTapAccumulateMs)
+                                            gestureController.onDoubleTapChainTimeout()
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                                break
+                            }
+
+                            if (activeChanges.size >= 2) {
+                                longPressJob?.cancel()
+                                if (!wasPinch) {
+                                    wasPinch = true
+                                    gestureController.onPointerAdded(currentSnapshot())
+                                }
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                gestureController.onPinchMove(pan.x, pan.y, zoom)
+                                event.changes.forEach { it.consume() }
+                            } else if (!wasPinch) {
+                                val pointer = activeChanges.first()
+                                if (pointer.position != pointer.previousPosition) {
+                                    val prevState = gestureController.state
+                                    gestureController.onMove(
+                                        x = pointer.position.x,
+                                        y = pointer.position.y,
+                                        snapshot = currentSnapshot()
+                                    )
+                                    if (prevState == GestureController.State.PENDING &&
+                                        gestureController.state != GestureController.State.PENDING
+                                    ) {
+                                        longPressJob?.cancel()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+        )
+
+        if (overlayVisible && !isLocked && !inPipMode) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { overlayInteractionTick++; onBack() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
+                                tint = Color.White
+                            )
+                        }
+                        Text(
+                            text = state.title,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .clickable { overlayInteractionTick++; showDecoderDialog = true }
+                        ) {
+                            Text(
+                                text = state.effectiveDecoderLabel,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(onClick = { overlayInteractionTick++; showSpuDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Subtitles,
+                                contentDescription = stringResource(R.string.subtitles),
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = { overlayInteractionTick++; showAudioDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Audiotrack,
+                                contentDescription = stringResource(R.string.audio),
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = { overlayInteractionTick++; showInfoDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = stringResource(R.string.media_info),
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = { overlayInteractionTick++; showToolsDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = stringResource(R.string.more_options),
+                                tint = Color.White
+                            )
+                        }
+                    }
+
+                    BottomSeekBarContainer(
+                        displayPosMs = displayPosMs,
+                        durationMs = state.durationMs,
+                        isPlaying = state.isPlaying,
+                        bufferingPct = state.bufferingPct,
+                        showRemainingTime = showRemainingTime,
+                        isScrubbing = isScrubbing,
+                        activeSeekHud = activeSeekHud,
+                        abStartMs = abStartMs,
+                        abEndMs = abEndMs,
+                        sleepTimerRemainingSec = sleepTimerRemainingSec,
+                        onToggleRemainingTime = {
+                            overlayInteractionTick++
+                            showRemainingTime = !showRemainingTime
+                        },
+                        onScrubStart = { startTarget ->
+                            overlayInteractionTick++
+                            isScrubbing = true
+                            scrubPositionMs = startTarget
+                            scrubPrecision = PrecisionLevel.NORMAL
+                            startSeekPreview()
+                            updateSeekPreview(startTarget, PrecisionLevel.NORMAL)
+                        },
+                        onScrubMove = { target, precision, precisionChanged ->
+                            overlayInteractionTick++
+                            scrubPositionMs = target
+                            scrubPrecision = precision
+                            if (precisionChanged) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            updateSeekPreview(target, precision)
+                        },
+                        onScrubFinish = { finalTarget ->
+                            overlayInteractionTick++
+                            isScrubbing = false
+                            scrubPrecision = PrecisionLevel.NORMAL
+                            finishSeekPreview(finalTarget)
+                        },
+                        onScrubCancel = {
+                            isScrubbing = false
+                            scrubPrecision = PrecisionLevel.NORMAL
+                            clearSeekPreview()
+                            seekScrubber.onCancel()
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { overlayInteractionTick++; isLocked = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = stringResource(R.string.lock_screen),
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(onClick = { overlayInteractionTick++; onEnterPip() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.PictureInPictureAlt,
+                                    contentDescription = stringResource(R.string.pip_mode),
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(onClick = { overlayInteractionTick++; onCycleAspect() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.AspectRatio,
+                                    contentDescription = stringResource(R.string.aspect_ratio),
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(onClick = { overlayInteractionTick++; onToggleRotation() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.ScreenRotation,
+                                    contentDescription = stringResource(R.string.orientation_mode),
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(36.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = {
+                            overlayInteractionTick++
+                            if (state.positionMs >= 3_000L || !hasPrevious) {
+                                onSeekCommit(0L)
+                            } else {
+                                onPreviousVideo()
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipPrevious,
+                                contentDescription = stringResource(R.string.previous_video),
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { overlayInteractionTick++; onTogglePlayPause() },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier.size(68.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { overlayInteractionTick++; onNextVideo() },
+                        enabled = hasNext,
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = stringResource(R.string.next_video),
+                                tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (!isLocked && !inPipMode && activeSeekHud != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                BottomSeekBarContainer(
+                    displayPosMs = displayPosMs,
+                    durationMs = state.durationMs,
+                    isPlaying = state.isPlaying,
+                    bufferingPct = state.bufferingPct,
+                    showRemainingTime = showRemainingTime,
+                    isScrubbing = false,
+                    activeSeekHud = activeSeekHud,
+                    abStartMs = abStartMs,
+                    abEndMs = abEndMs,
+                    sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
+                    onScrubStart = {},
+                    onScrubMove = { _, _, _ -> },
+                    onScrubFinish = {},
+                    onScrubCancel = {}
+                )
+            }
+        }
+
+        val bottomInfoMsg = if (isScrubbing && scrubPrecision != PrecisionLevel.NORMAL) {
+            scrubPrecision.label
+        } else {
+            transientInfoMsg
+        }
+        val thumbnail = previewThumbnail?.takeIf { isScrubbing || activeSeekHud != null }
+        if (!inPipMode && (thumbnail != null || bottomInfoMsg != null)) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+                    .padding(bottom = if (overlayVisible) 118.dp else 72.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (thumbnail != null) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .width(168.dp)
+                            .height(94.dp)
+                    ) {
+                        Box {
+                            Image(
+                                bitmap = thumbnail.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 4.dp)
+                            ) {
+                                Text(
+                                    text = formatDuration(displayPosMs),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (bottomInfoMsg != null) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = bottomInfoMsg,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!inPipMode) {
+            GestureHudOverlay(
+                hudState = hudState,
+                showUnlockButton = isLocked && showUnlockButton,
+                onUnlock = { isLocked = false }
+            )
+        }
+    }
+
+    if (showDecoderDialog) {
+        DecoderPickerDialog(
+            selectedMode = state.requestedDecoderMode,
+            onSelect = { mode ->
+                showDecoderDialog = false
+                onSelectDecoder(mode)
+            },
+            onDismiss = { showDecoderDialog = false }
+        )
+    }
+
+    if (showAudioDialog) {
+        TrackPickerDialog(
+            title = stringResource(R.string.audio),
+            tracks = state.audioTracks,
+            onSelect = {
+                onSelectAudioTrack(it)
+                showAudioDialog = false
+            },
+            onDismiss = { showAudioDialog = false }
+        )
+    }
+
+    if (showSpuDialog) {
+        SubtitleControlDialog(
+            tracks = state.subtitleTracks,
+            preparedSubtitles = preparedSubtitles,
+            spuDelayUs = state.spuDelayUs,
+            onSelectTrack = {
+                onSelectSubtitleTrack(it)
+                showSpuDialog = false
+            },
+            onOpenExternal = { openSubtitleLauncher.launch(arrayOf("*/*")) },
+            onSelectSmiClass = onSelectSmiClass,
+            onAdjustDelayUs = onAdjustSubtitleDelayUs,
+            onDismiss = { showSpuDialog = false }
+        )
+    }
+
+    if (showToolsDialog) {
+        PlayerToolsDialog(
+            playbackRate = state.playbackRate,
+            audioDelayUs = state.audioDelayUs,
+            abStartMs = abStartMs,
+            abEndMs = abEndMs,
+            sleepTimerRemainingSec = sleepTimerRemainingSec,
+            onSetRate = onSetRate,
+            onAdjustAudioDelayUs = onAdjustAudioDelayUs,
+            onSetAbStart = onSetAbStart,
+            onSetAbEnd = onSetAbEnd,
+            onClearAb = onClearAb,
+            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+            onTakeScreenshot = onTakeScreenshot,
+            onOpenSettings = onOpenSettings,
+            onDismiss = { showToolsDialog = false }
+        )
+    }
+
+    if (showInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            title = { Text(stringResource(R.string.media_info)) },
+            text = {
+                val metaText = state.videoMeta?.let { "${it.codec} ${it.width}x${it.height}" } ?: "unknown"
+                val subSummary = preparedSubtitles.firstOrNull()?.let {
+                    "${it.displayName} (${it.detectedCharset ?: "raw"})"
+                } ?: "없음"
+                Text(
+                    text = buildString {
+                        appendLine("제목: ${state.title}")
+                        appendLine("요청 디코더: ${state.requestedDecoderMode.label}")
+                        appendLine("실제 표시: ${state.effectiveDecoderLabel}")
+                        appendLine("비디오: $metaText")
+                        appendLine("화면비: ${state.aspectMode.label}")
+                        appendLine("배속: ${state.playbackRate}x")
+                        appendLine("줌: ${String.format(Locale.US, "%.2fx", zoomScale)}")
+                        appendLine("오디오 트랙: ${state.audioTracks.size}")
+                        appendLine("자막 트랙: ${state.subtitleTracks.size} (싱크 ${state.spuDelayUs / 1000L}ms)")
+                        appendLine("외부 자막: $subSummary")
+                        appendLine("최근 fast-seek: ${if (state.fastSeekLatencyMs >= 0) "${state.fastSeekLatencyMs}ms" else "측정 전"}")
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    if (showPipPrompt) {
+        AlertDialog(
+            onDismissRequest = onDismissPipPrompt,
+            title = { Text("PiP 모드 사용") },
+            text = {
+                Text("재생 중 PiP(화면 속 화면) 모드를 사용하시겠습니까?\n선택은 저장되며 설정에서 언제든 변경할 수 있습니다.")
+            },
+            confirmButton = {
+                TextButton(onClick = { onRespondPipPrompt(true) }) {
+                    Text("사용")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onRespondPipPrompt(false) }) {
+                    Text("사용 안 함")
+                }
+            }
+        )
+    }
+
+    resumePrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { onResumeChoice(false) },
+            title = { Text(stringResource(R.string.resume_dialog_title)) },
+            text = {
+                Text("${prompt.savedState.title}\n마지막 위치: ${formatDuration(prompt.savedState.positionMs)}")
+            },
+            confirmButton = {
+                TextButton(onClick = { onResumeChoice(true) }) {
+                    Text("${stringResource(R.string.resume_from_position)} (${formatDuration(prompt.savedState.positionMs)})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onResumeChoice(false) }) {
+                    Text(stringResource(R.string.start_from_beginning))
+                }
+            }
+        )
+    }
+
+    state.errorMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = onDismissError,
+            title = { Text(stringResource(R.string.playback_error_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = onDismissError) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onRetryPlayback) {
+                    Text("다시 시도")
+                }
+            }
+        )
+    }
+
+    VlcDialogOverlay(
+        activeDialog = activeDialog,
+        onSubmitLogin = onSubmitLogin,
+        onPostQuestionAction = onPostQuestionAction,
+        onDismiss = onDismissVlcDialog
+    )
+}
+
+@Composable
+private fun DecoderPickerDialog(
+    selectedMode: DecoderMode,
+    onSelect: (DecoderMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val descriptions = mapOf(
+        DecoderMode.AUTO to stringResource(R.string.decoder_auto_desc),
+        DecoderMode.HW_PLUS to stringResource(R.string.decoder_hw_plus_desc),
+        DecoderMode.HW_DECODE_ONLY to stringResource(R.string.decoder_hw_desc),
+        DecoderMode.SW to stringResource(R.string.decoder_sw_desc)
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.decoder_select_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                DecoderMode.entries.forEach { mode ->
+                    val marker = if (mode == selectedMode) "● " else "○ "
+                    TextButton(
+                        onClick = { onSelect(mode) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("$marker${mode.label}", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = descriptions[mode].orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun SubtitleControlDialog(
+    tracks: List<TrackInfo>,
+    preparedSubtitles: List<PreparedSubtitle>,
+    spuDelayUs: Long,
+    onSelectTrack: (Int) -> Unit,
+    onOpenExternal: () -> Unit,
+    onSelectSmiClass: (String) -> Unit,
+    onAdjustDelayUs: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeSmi = preparedSubtitles.firstOrNull { it.smiClasses.size > 1 }
+    val delayMs = spuDelayUs / 1000L
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.subtitles)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                preparedSubtitles.firstOrNull()?.let { prep ->
+                    Text(
+                        text = "${prep.displayName} (${prep.detectedCharset ?: "raw"})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (tracks.isEmpty()) {
+                    Text(stringResource(R.string.no_tracks))
+                } else {
+                    tracks.forEach { track ->
+                        val marker = if (track.isSelected) "● " else "○ "
+                        TextButton(
+                            onClick = { onSelectTrack(track.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "$marker${track.name}",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                if (activeSmi != null) {
+                    HorizontalDivider()
+                    Text(
+                        text = stringResource(R.string.smi_language_label),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        activeSmi.smiClasses.forEach { cls ->
+                            FilterChip(
+                                selected = cls == activeSmi.selectedSmiClass,
+                                onClick = { onSelectSmiClass(cls) },
+                                label = { Text(cls) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "${stringResource(R.string.subtitle_sync_label)}: ${if (delayMs > 0) "+$delayMs" else "$delayMs"}ms",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs - 500_000L) }) { Text("-0.5s") }
+                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs - 50_000L) }) { Text("-50ms") }
+                    TextButton(onClick = { onAdjustDelayUs(0L) }) { Text(stringResource(R.string.subtitle_sync_reset)) }
+                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs + 50_000L) }) { Text("+50ms") }
+                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs + 500_000L) }) { Text("+0.5s") }
+                }
+
+                OutlinedButton(
+                    onClick = onOpenExternal,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.open_external_subtitle))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun TrackPickerDialog(
+    title: String,
+    tracks: List<TrackInfo>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            if (tracks.isEmpty()) {
+                Text(stringResource(R.string.no_tracks))
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    tracks.forEach { track ->
+                        val marker = if (track.isSelected) "● " else "○ "
+                        TextButton(
+                            onClick = { onSelect(track.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "$marker${track.name}",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun VlcDialogOverlay(
+    activeDialog: ActiveVlcDialog?,
+    onSubmitLogin: (String, String, Boolean) -> Unit,
+    onPostQuestionAction: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (activeDialog) {
+        is ActiveVlcDialog.Login -> {
+            var username by remember(activeDialog) { mutableStateOf(activeDialog.defaultUsername) }
+            var password by remember(activeDialog) { mutableStateOf("") }
+            var store by remember(activeDialog) { mutableStateOf(false) }
+
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(activeDialog.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (activeDialog.text.isNotBlank()) {
+                            Text(activeDialog.text, style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text(stringResource(R.string.username)) },
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text(stringResource(R.string.password)) },
+                            singleLine = true
+                        )
+                        if (activeDialog.askStore) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = store, onCheckedChange = { store = it })
+                                Text(stringResource(R.string.remember_credentials))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onSubmitLogin(username, password, store) }) {
+                        Text(stringResource(R.string.confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
+
+        is ActiveVlcDialog.Question -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(activeDialog.title) },
+                text = { Text(activeDialog.text) },
+                confirmButton = {
+                    Row {
+                        activeDialog.action1Text?.let { label ->
+                            TextButton(onClick = { onPostQuestionAction(1) }) { Text(label) }
+                        }
+                        activeDialog.action2Text?.let { label ->
+                            TextButton(onClick = { onPostQuestionAction(2) }) { Text(label) }
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(activeDialog.cancelText ?: stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
+
+        is ActiveVlcDialog.Error -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(activeDialog.title) },
+                text = { Text(activeDialog.text) },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            )
+        }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun BottomSeekBarContainer(
+    displayPosMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    bufferingPct: Float,
+    showRemainingTime: Boolean,
+    isScrubbing: Boolean,
+    activeSeekHud: GestureHudState.Seek?,
+    abStartMs: Long?,
+    abEndMs: Long?,
+    sleepTimerRemainingSec: Int?,
+    onToggleRemainingTime: () -> Unit,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
+    onScrubFinish: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
+    utilityContent: (@Composable () -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        PrecisionSeekBar(
+            positionMs = displayPosMs,
+            durationMs = durationMs,
+            isScrubbing = isScrubbing,
+            onScrubStart = onScrubStart,
+            onScrubMove = onScrubMove,
+            onScrubFinish = onScrubFinish,
+            onScrubCancel = onScrubCancel
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val rightTimeText = if (showRemainingTime && durationMs > 0L) {
+                    "-${formatDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
+                } else {
+                    formatDuration(durationMs)
+                }
+                Text(
+                    text = "${formatDuration(displayPosMs)} / $rightTimeText",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable(onClick = onToggleRemainingTime)
+                )
+                if (activeSeekHud != null) {
+                    val sign = if (activeSeekHud.deltaMs >= 0L) "+" else "-"
+                    Text(
+                        text = "($sign${formatDuration(abs(activeSeekHud.deltaMs))})",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (abStartMs != null) {
+                    val abLabel = if (abEndMs != null) {
+                        "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
+                    } else {
+                        "A ${formatDuration(abStartMs)}~"
+                    }
+                    Text(
+                        text = abLabel,
+                        color = Color.Cyan,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (sleepTimerRemainingSec != null) {
+                    val mins = (sleepTimerRemainingSec + 59) / 60
+                    Text(
+                        text = "${mins}분",
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                if (bufferingPct < 100f && !isPlaying) {
+                    Text(
+                        text = "버퍼링 ${bufferingPct.toInt()}%",
+                        color = Color.Yellow,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        if (utilityContent != null) {
+            utilityContent()
+        }
+    }
+}
+
+@Composable
+private fun PrecisionSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
+    onScrubFinish: (Long) -> Unit,
+    onScrubCancel: () -> Unit
+) {
+    val density = LocalDensity.current.density
+    val barController = remember { SeekBarPrecisionController() }
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestOnStart by rememberUpdatedState(onScrubStart)
+    val latestOnMove by rememberUpdatedState(onScrubMove)
+    val latestOnFinish by rememberUpdatedState(onScrubFinish)
+    val latestOnCancel by rememberUpdatedState(onScrubCancel)
+
+    val activeColor = MaterialTheme.colorScheme.primary
+    val trackBgColor = Color.White.copy(alpha = 0.3f)
+    val fraction = if (durationMs > 0L) {
+        (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val curDuration = latestDurationMs
+                    if (curDuration <= 0L) return@awaitEachGesture
+                    val startTarget = barController.onDown(
+                        x = down.position.x,
+                        y = down.position.y,
+                        barWidthPx = barWidthPx,
+                        density = density,
+                        durationMs = curDuration
+                    )
+                    latestOnStart(startTarget)
+                    down.consume()
+
+                    var finished = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.firstOrNull { it.pressed }
+                            if (active == null) {
+                                finished = true
+                                latestOnFinish(barController.currentTargetMs)
+                                break
+                            }
+                            val update = barController.onMove(active.position.x, active.position.y)
+                            latestOnMove(update.targetMs, update.precision, update.precisionChanged)
+                            active.consume()
+                        }
+                    } finally {
+                        if (!finished) {
+                            latestOnCancel()
+                        }
+                    }
+                }
+            }
+    ) {
+        val centerY = size.height * 0.5f
+        val thumbX = size.width * fraction
+        val trackHeightPx = 4.dp.toPx()
+        val thumbRadiusPx = (if (isScrubbing) 10.dp else 7.dp).toPx()
+
+        drawLine(
+            color = trackBgColor,
+            start = Offset(0f, centerY),
+            end = Offset(size.width, centerY),
+            strokeWidth = trackHeightPx,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = activeColor,
+            start = Offset(0f, centerY),
+            end = Offset(thumbX, centerY),
+            strokeWidth = trackHeightPx,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = activeColor,
+            radius = thumbRadiusPx,
+            center = Offset(thumbX, centerY)
+        )
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}

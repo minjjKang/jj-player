@@ -1,0 +1,106 @@
+package dev.jj.player.data
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import dev.jj.player.player.engine.AspectMode
+import dev.jj.player.player.engine.DecoderMode
+import dev.jj.player.player.engine.VideoOutputMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class SettingsRepositoryTest {
+
+    private class InMemoryPreferencesDataStore : DataStore<Preferences> {
+        private val mutex = Mutex()
+        private val state = MutableStateFlow(emptyPreferences())
+        override val data: Flow<Preferences> = state
+
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            return mutex.withLock {
+                val updated = transform(state.value)
+                state.value = updated
+                updated
+            }
+        }
+    }
+
+    private lateinit var repo: SettingsRepository
+
+    @Before
+    fun setUp() {
+        repo = SettingsRepository(InMemoryPreferencesDataStore())
+    }
+
+    @Test
+    fun `updates, clamps out-of-range fields, exports, and imports JSON`() = runBlocking {
+        repo.update {
+            it.copy(
+                defaultDecoderMode = DecoderMode.HW_PLUS.name,
+                deblockingLevel = 99,
+                maxBoostPercent = 250,
+                seekRangeSeconds = 5,
+                seekPreviewMode = SeekPreviewMode.REAL_TIME,
+                doubleTapSeekSeconds = 15,
+                videoOutputMode = VideoOutputMode.OPENGL.name,
+                resumeMode = ResumeMode.ALWAYS,
+                userAgent = "JJPlayerTest/1.0"
+            )
+        }
+
+        val current = repo.current()
+        assertEquals(DecoderMode.HW_PLUS.name, current.defaultDecoderMode)
+        assertEquals(4, current.deblockingLevel)
+        assertEquals(200, current.maxBoostPercent)
+        assertEquals(30, current.seekRangeSeconds)
+        assertEquals(SeekPreviewMode.REAL_TIME, current.seekPreviewMode)
+        assertEquals(15, current.doubleTapSeekSeconds)
+        assertEquals(ResumeMode.ALWAYS, current.resumeMode)
+
+        val gestureCfg = current.toGestureConfig()
+        assertEquals(30_000L, gestureCfg.seekRangeMs)
+        assertEquals(15_000L, gestureCfg.doubleTapSeekMs)
+        assertEquals(2.0f, gestureCfg.maxBoostLevel, 0.001f)
+
+        val exported = repo.exportJson()
+        repo.resetToDefaults()
+        assertEquals(ResumeMode.ASK, repo.current().resumeMode)
+        assertEquals(SeekPreviewMode.THUMBNAIL, repo.current().seekPreviewMode)
+        assertEquals(false, repo.current().pipPromptAnswered)
+        assertEquals(false, repo.current().autoEnterPip)
+        assertEquals(listOf("FIT", "FILL", "STRETCH"), AspectMode.entries.map { it.name })
+        assertEquals("비율 유지", AspectMode.FIT.label)
+
+        // Old JSON missing newer fields or containing removed AspectMode values still decodes safely
+        val legacyImport = repo.importJson(
+            """{"defaultAspectMode":"RATIO_16_9","seekRangeSeconds":180,"userAgent":"LegacyUA","localSeekPreview":false}"""
+        )
+        assertTrue(legacyImport.isSuccess)
+        assertEquals(AspectMode.FIT.name, repo.current().defaultAspectMode)
+        assertEquals(180, repo.current().seekRangeSeconds)
+        assertEquals(SeekPreviewMode.THUMBNAIL, repo.current().seekPreviewMode)
+        assertEquals("LegacyUA", repo.current().userAgent)
+        assertEquals(false, repo.current().pipPromptAnswered)
+
+        val imported = repo.importJson(exported)
+        assertTrue(imported.isSuccess)
+        assertEquals("JJPlayerTest/1.0", repo.current().userAgent)
+        assertEquals(ResumeMode.ALWAYS, repo.current().resumeMode)
+        assertEquals(SeekPreviewMode.REAL_TIME, repo.current().seekPreviewMode)
+    }
+
+    @Test
+    fun `rejects invalid JSON without overwriting existing settings`() = runBlocking {
+        repo.update { it.copy(seekRangeSeconds = 240) }
+        val res = repo.importJson("{ not valid json")
+        assertTrue(res.isFailure)
+        assertEquals(240, repo.current().seekRangeSeconds)
+    }
+}
