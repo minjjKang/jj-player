@@ -1,5 +1,7 @@
 package dev.jj.player.player.gesture
 
+private const val PRECISION_HYSTERESIS_DP = 12f
+
 data class SeekBarDragUpdate(
     val targetMs: Long,
     val precision: PrecisionLevel,
@@ -9,13 +11,14 @@ data class SeekBarDragUpdate(
 /**
  * Handles seek-bar dragging with upward vertical-offset precision control:
  * - Default (normal): 1.0x
- * - Drag up >= l1OffsetDp (44dp): 0.5x ("1/2배속")
- * - Drag up >= l2OffsetDp (104dp): 0.25x ("1/4배속")
- * Moving back down returns precision step-by-step while re-anchoring so position never jumps.
+ * - Drag up >= l1OffsetDp (64dp): 0.5x ("1/2배속")
+ * - Drag up >= l2OffsetDp (124dp): 0.25x ("1/4배속")
+ * Each level stays active until the drag moves below its entry threshold minus the hysteresis.
+ * Re-anchoring on precision changes prevents jumps in the target position.
  */
 class SeekBarPrecisionController(
-    private val l1OffsetDp: Float = 44f,
-    private val l2OffsetDp: Float = 104f
+    private val l1OffsetDp: Float = 64f,
+    private val l2OffsetDp: Float = 124f
 ) {
     private var barWidthPx = 1f
     private var density = 1f
@@ -72,9 +75,19 @@ class SeekBarPrecisionController(
 
     private fun resolvePrecision(y: Float): PrecisionLevel {
         val upOffsetDp = (downY - y) / density
+        val fineThresholdDp = if (currentPrecision == PrecisionLevel.NORMAL) {
+            l1OffsetDp
+        } else {
+            l1OffsetDp - PRECISION_HYSTERESIS_DP
+        }
+        val ultraFineThresholdDp = if (currentPrecision == PrecisionLevel.ULTRA_FINE) {
+            l2OffsetDp - PRECISION_HYSTERESIS_DP
+        } else {
+            l2OffsetDp
+        }
         return when {
-            upOffsetDp >= l2OffsetDp -> PrecisionLevel.ULTRA_FINE
-            upOffsetDp >= l1OffsetDp -> PrecisionLevel.FINE
+            upOffsetDp >= ultraFineThresholdDp -> PrecisionLevel.ULTRA_FINE
+            upOffsetDp >= fineThresholdDp -> PrecisionLevel.FINE
             else -> PrecisionLevel.NORMAL
         }
     }
