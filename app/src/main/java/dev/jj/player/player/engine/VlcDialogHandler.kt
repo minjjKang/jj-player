@@ -82,6 +82,10 @@ class VlcDialogHandler : Dialog.Callbacks {
         // No-op in MVP.
     }
 
+    fun clearError() {
+        if (_activeDialog.value is ActiveVlcDialog.Error) _activeDialog.value = null
+    }
+
     fun dismissCurrent() {
         when (val current = _activeDialog.value) {
             is ActiveVlcDialog.Login -> current.dialog.dismiss()

@@ -38,6 +38,9 @@ internal class VlcDiagnostics(libVlc: LibVLC, options: List<String>) : AutoClose
         if (handle != 0L) nativeReset(handle)
     }
 
+    fun hasRecentMp4ReadFailure(maxAgeMs: Long): Boolean =
+        handle != 0L && nativeHasRecentMp4ReadFailure(handle, maxAgeMs)
+
     override fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0L
@@ -45,6 +48,7 @@ internal class VlcDiagnostics(libVlc: LibVLC, options: List<String>) : AutoClose
 
     private external fun nativeOpen(instance: Long, minimumLogLevel: Int): Long
     private external fun nativeRead(handle: Long): Array<String?>?
+    private external fun nativeHasRecentMp4ReadFailure(handle: Long, maxAgeMs: Long): Boolean
     private external fun nativeReset(handle: Long)
     private external fun nativeClose(handle: Long)
 

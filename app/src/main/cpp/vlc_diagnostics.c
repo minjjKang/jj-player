@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // Public LibVLC 3 logging ABI. Resolve it from the same library the AAR loaded.
 typedef struct libvlc_instance_t libvlc_instance_t;
@@ -35,7 +36,15 @@ typedef struct {
     Module decoder;
     Module output;
     char chroma[5];
+    int64_t mp4_read_failure_ms;
 } Diagnostics;
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 static void capture(Diagnostics *data, const libvlc_log_t *ctx,
                     const char *format, va_list args)
@@ -92,6 +101,19 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
                    const char *format, va_list args)
 {
     Diagnostics *data = opaque;
+    const char *module = NULL;
+    // The MP4 demuxer disables the track on a failed sample read and may report normal EOF.
+    const int mp4_sample_read = level == VLC_WARNING &&
+        strstr(format, "will be disabled (eof?): Failed to read ") != NULL &&
+        strstr(format, " bytes sample at ") != NULL;
+    if (mp4_sample_read || level >= data->minimum_log_level)
+        data->get_context(ctx, &module, NULL, NULL);
+    if (mp4_sample_read && module != NULL && strcmp(module, "mp4") == 0) {
+        pthread_mutex_lock(&data->lock);
+        data->mp4_read_failure_ms = monotonic_ms();
+        pthread_mutex_unlock(&data->lock);
+    }
+
     if (level == VLC_DEBUG) {
         va_list copy;
         va_copy(copy, args);
@@ -100,9 +122,7 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
     }
 
     if (level >= data->minimum_log_level) {
-        const char *module = NULL;
         const char *type = NULL;
-        data->get_context(ctx, &module, NULL, NULL);
         data->get_object(ctx, &type, NULL, NULL);
         char message[2048];
         vsnprintf(message, sizeof(message), format, args);
@@ -178,6 +198,19 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeRead(
     return result;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_dev_jj_player_player_engine_VlcDiagnostics_nativeHasRecentMp4ReadFailure(
+        JNIEnv *env, jobject self, jlong handle, jlong max_age_ms)
+{
+    (void)env;
+    (void)self;
+    Diagnostics *data = (Diagnostics *)(uintptr_t)handle;
+    pthread_mutex_lock(&data->lock);
+    int64_t failure_ms = data->mp4_read_failure_ms;
+    pthread_mutex_unlock(&data->lock);
+    return failure_ms != 0 && monotonic_ms() - failure_ms <= max_age_ms;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_jj_player_player_engine_VlcDiagnostics_nativeReset(
         JNIEnv *env, jobject self, jlong handle)
@@ -189,6 +222,7 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeReset(
     data->decoder = (Module){0};
     data->output = (Module){0};
     data->chroma[0] = '\0';
+    data->mp4_read_failure_ms = 0;
     pthread_mutex_unlock(&data->lock);
 }
 
