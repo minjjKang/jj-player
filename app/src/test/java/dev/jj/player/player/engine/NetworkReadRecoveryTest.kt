@@ -34,10 +34,10 @@ class NetworkReadRecoveryTest {
     }
 
     @Test
-    fun `loopback HTTP startup EOF starts recovery at the saved position`() {
+    fun `loopback HTTP startup failure starts recovery at the saved position`() {
         val savedPositionMs = 40_000L
         assertFalse(shouldReconnect(positionMs = savedPositionMs, durationMs = 0L))
-        assertTrue(shouldReconnectOnStartupEnd())
+        assertTrue(shouldReconnectAfterStartupFailure())
 
         val recovery = NetworkReadRecovery()
         val target = recovery.resumePosition(positionMs = savedPositionMs, durationMs = 0L)
@@ -45,16 +45,16 @@ class NetworkReadRecoveryTest {
     }
 
     @Test
-    fun `startup EOF recovery requires a loopback HTTP input that never played or reported a length`() {
-        assertFalse(shouldReconnectOnStartupEnd(isHttp = false))
-        assertFalse(shouldReconnectOnStartupEnd(host = "192.168.0.1"))
-        assertFalse(shouldReconnectOnStartupEnd(hasPlayed = true))
-        assertFalse(shouldReconnectOnStartupEnd(durationMs = 1_000L))
+    fun `startup recovery requires a loopback HTTP input that never played or reported a length`() {
+        assertFalse(shouldReconnectAfterStartupFailure(isHttp = false))
+        assertFalse(shouldReconnectAfterStartupFailure(host = "192.168.0.1"))
+        assertFalse(shouldReconnectAfterStartupFailure(hasPlayed = true))
+        assertFalse(shouldReconnectAfterStartupFailure(durationMs = 1_000L))
     }
 
     @Test
-    fun `an input that showed an interactive prompt keeps its existing startup EOF handling`() {
-        assertFalse(shouldReconnectOnStartupEnd(interactivePromptShown = true))
+    fun `an input that showed an interactive prompt keeps its existing startup failure handling`() {
+        assertFalse(shouldReconnectAfterStartupFailure(interactivePromptShown = true))
     }
 
     @Test
@@ -119,13 +119,13 @@ class NetworkReadRecoveryTest {
         isNetwork, sampleFailure, interruptedReopen, positionMs, durationMs
     )
 
-    private fun shouldReconnectOnStartupEnd(
+    private fun shouldReconnectAfterStartupFailure(
         isHttp: Boolean = true,
         host: String = "127.0.0.1",
         hasPlayed: Boolean = false,
         durationMs: Long = 0L,
         interactivePromptShown: Boolean = false
-    ): Boolean = NetworkReadRecovery.shouldReconnectOnStartupEnd(
+    ): Boolean = NetworkReadRecovery.shouldReconnectAfterStartupFailure(
         isHttp, host, hasPlayed, durationMs, interactivePromptShown
     )
 }

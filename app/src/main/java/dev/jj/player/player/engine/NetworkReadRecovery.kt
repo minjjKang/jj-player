@@ -57,7 +57,7 @@ internal class NetworkReadRecovery {
             return isNetwork && (recentHttpSampleFailure || interruptedReopen || prematureEof)
         }
 
-        fun shouldReconnectOnStartupEnd(
+        fun shouldReconnectAfterStartupFailure(
             isHttp: Boolean,
             host: String?,
             hasPlayed: Boolean,

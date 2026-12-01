@@ -519,6 +519,15 @@ class VlcPlayerEngine(
     private fun hasRecentHttpSampleFailure(): Boolean = isHttpMedia() &&
         vlcDiagnostics.hasRecentMp4ReadFailure(maxOf(5_000L, config.networkCachingMs + 2_000L))
 
+    private fun shouldReconnectAfterStartupFailure(current: PlayerState): Boolean =
+        NetworkReadRecovery.shouldReconnectAfterStartupFailure(
+            isHttp = isHttpMedia(),
+            host = current.uri?.host,
+            hasPlayed = hasPlayedCurrentInput,
+            durationMs = current.durationMs,
+            interactivePromptShown = dialogHandler.interactivePromptShown
+        )
+
     private fun postReopen(delayMs: Long, reopen: () -> Unit) {
         val action = Runnable {
             pendingReopen = null
@@ -831,13 +840,6 @@ class VlcPlayerEngine(
                 stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                val startupEof = NetworkReadRecovery.shouldReconnectOnStartupEnd(
-                    isHttp = isHttpMedia(),
-                    host = current.uri?.host,
-                    hasPlayed = hasPlayedCurrentInput,
-                    durationMs = current.durationMs,
-                    interactivePromptShown = dialogHandler.interactivePromptShown
-                )
                 val unexpectedEnd = NetworkReadRecovery.shouldReconnectOnEnd(
                     isNetwork = current.uri != null && !isLocalMedia(),
                     recentHttpSampleFailure = hasRecentHttpSampleFailure(),
@@ -845,7 +847,7 @@ class VlcPlayerEngine(
                     positionMs = current.positionMs,
                     durationMs = current.durationMs
                 )
-                if (startupEof || unexpectedEnd) {
+                if (unexpectedEnd || shouldReconnectAfterStartupFailure(current)) {
                     reconnectAfterReadFailure()
                 } else {
                     networkRecovery.reset()
@@ -873,7 +875,9 @@ class VlcPlayerEngine(
                 stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if ((recoveringNetworkInput && !hasPlayedCurrentInput) || hasRecentHttpSampleFailure()) {
+                if ((recoveringNetworkInput && !hasPlayedCurrentInput) ||
+                    hasRecentHttpSampleFailure() || shouldReconnectAfterStartupFailure(current)
+                ) {
                     reconnectAfterReadFailure()
                 } else if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {
                     swFallbackAttemptedForCurrentOpen = true
