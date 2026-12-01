@@ -48,6 +48,7 @@ class VlcPlayerEngine(
     private var currentPfd: ParcelFileDescriptor? = null
 
     private var pendingSeekMs = 0L
+    private var mediaHasInitialStartTime = false
     private var pendingSubtitleUris: List<Uri> = emptyList()
     private var pendingAudioTrackId: Int? = null
     private var pendingSubtitleTrackId: Int? = null
@@ -268,7 +269,9 @@ class VlcPlayerEngine(
         diagnosticsStableAfterMs = 0L
 
         currentDecoderMode = decoderMode
-        pendingSeekMs = startPositionMs.coerceAtLeast(0L)
+        val initialPositionMs = startPositionMs.coerceAtLeast(0L)
+        pendingSeekMs = initialPositionMs
+        mediaHasInitialStartTime = false
         pendingSubtitleUris = subtitleUris
         pendingAudioTrackId = preferredAudioTrackId
         pendingSubtitleTrackId = preferredSubtitleTrackId
@@ -283,7 +286,7 @@ class VlcPlayerEngine(
                 title = title,
                 isPlaying = false,
                 bufferingPct = 0f,
-                positionMs = pendingSeekMs,
+                positionMs = initialPositionMs,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
                 diagnostics = PlaybackDiagnostics(),
@@ -307,6 +310,13 @@ class VlcPlayerEngine(
         }
 
         decoderMode.applyTo(media)
+        if (initialPositionMs > 0L && isLocalMedia()) {
+            // Let VLC queue the seek during input initialization, before the Playing event.
+            media.addOption(":start-time=${initialPositionMs / 1_000.0}")
+            media.addOption(":no-input-fast-seek")
+            pendingSeekMs = 0L
+            mediaHasInitialStartTime = true
+        }
         if (!httpUserAgent.isNullOrBlank()) {
             media.addOption(":http-user-agent=$httpUserAgent")
         }
@@ -351,7 +361,13 @@ class VlcPlayerEngine(
     override fun play() {
         if (released) return
         runCatching {
-            if (!mediaPlayer.isPlaying) {
+            val playerState = mediaPlayer.playerState
+            val stoppedOrEnded = playerState == IMedia.State.Stopped ||
+                playerState == IMedia.State.Ended || _state.value.ended
+            if (mediaHasInitialStartTime && stoppedOrEnded) {
+                // A new input would reuse the previous media's start-time option.
+                reopenCurrent(currentDecoderMode, resumePosMs = 0L, fallbackNotice = null)
+            } else if (!mediaPlayer.isPlaying) {
                 mediaPlayer.play()
             }
         }

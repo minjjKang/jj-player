@@ -65,7 +65,7 @@ interface GestureCallback {
     fun onLockedTap()
     fun onSeekStart()
     fun onSeekPreview(targetMs: Long, precision: PrecisionLevel)
-    fun onSeekCommit(targetMs: Long)
+    fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean = true)
     fun onDoubleTapSeek(deltaMs: Long)
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)

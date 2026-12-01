@@ -1115,8 +1115,9 @@ private fun PlayerGestureScreen(
         activeThumbnailExtractor = null
     }
 
-    fun finishSeekPreview(targetMs: Long, fast: Boolean = false) {
+    fun finishSeekPreview(targetMs: Long, allowKeyframe: Boolean) {
         clearSeekPreview()
+        val fast = allowKeyframe && keyframeSeekPreview && engine?.isLocalMedia() == true
         seekScrubber.onCommit(targetMs, fast)
     }
 
@@ -1168,8 +1169,8 @@ private fun PlayerGestureScreen(
                     updateSeekPreview(targetMs, precision)
                 }
 
-                override fun onSeekCommit(targetMs: Long) {
-                    finishSeekPreview(targetMs)
+                override fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean) {
+                    finishSeekPreview(targetMs, allowKeyframe)
                 }
 
                 override fun onDoubleTapSeek(deltaMs: Long) {
@@ -1503,10 +1504,9 @@ private fun PlayerGestureScreen(
                         onScrubFinish = { finalTarget ->
                             overlayInteractionTick++
                             isScrubbing = false
-                            val fast = keyframeSeekPreview && scrubPrecision == PrecisionLevel.NORMAL &&
-                                engine?.isLocalMedia() == true
+                            val allowKeyframe = scrubPrecision == PrecisionLevel.NORMAL
                             scrubPrecision = PrecisionLevel.NORMAL
-                            finishSeekPreview(finalTarget, fast)
+                            finishSeekPreview(finalTarget, allowKeyframe)
                         },
                         onScrubCancel = {
                             isScrubbing = false

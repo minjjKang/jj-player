@@ -197,7 +197,7 @@ class GestureController(
 
     fun onCancel() {
         when (state) {
-            State.SEEKING -> callback.onSeekCommit(startSeekTimeMs)
+            State.SEEKING -> callback.onSeekCommit(startSeekTimeMs, allowKeyframe = false)
             State.LONG_PRESS_SPEED -> callback.onRateOverrideEnd(savedRateBeforeLongPress)
             else -> Unit
         }
