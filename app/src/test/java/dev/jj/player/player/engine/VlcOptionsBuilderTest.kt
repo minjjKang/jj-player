@@ -25,6 +25,7 @@ class VlcOptionsBuilderTest {
         assertTrue(opts.contains("/data/user/0/dev.jj.player/app_keystore/file"))
         assertTrue(opts.contains("-v"))
         assertFalse(opts.contains("-vv"))
+        assertFalse(opts.any { it.startsWith("--dav1d-thread-frames=") })
     }
 
     @Test
@@ -37,6 +38,7 @@ class VlcOptionsBuilderTest {
                 keystorePath = null,
                 deblockingLevel = 3,
                 frameSkip = true,
+                dav1dThreads = 4,
                 videoOutputMode = VideoOutputMode.OPENGL,
                 subtitleEncoding = "UTF-8",
                 subtitleRelFontSize = 14,
@@ -64,6 +66,7 @@ class VlcOptionsBuilderTest {
         assertTrue(opts.contains("--http-user-agent=CustomAgent/2.0"))
         assertTrue(opts.contains("--rtsp-tcp"))
         assertTrue(opts.contains("--avcodec-threads=4"))
+        assertTrue(opts.contains("--dav1d-thread-frames=4"))
         assertFalse(opts.any { it.startsWith("--network-caching=") })
         assertFalse(opts.contains("--keystore-file"))
     }

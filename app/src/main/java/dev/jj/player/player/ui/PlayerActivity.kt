@@ -372,9 +372,9 @@ class PlayerActivity : ComponentActivity() {
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
                     onSeekDelta = { delta -> engine?.seekBy(delta) },
-                    onSeekCommit = { pos ->
-                        engine?.seekTo(pos, fast = false)
-                        engine?.state?.value?.let(::persistCurrentState)
+                    onSeekCommit = { pos, fast ->
+                        engine?.seekTo(pos, fast = fast)
+                        if (!fast) engine?.state?.value?.let(::persistCurrentState)
                     },
                     onPreviousVideo = { playRelativeFromPlaylist(-1) },
                     onNextVideo = { playRelativeFromPlaylist(1) },
@@ -983,7 +983,7 @@ private fun PlayerGestureScreen(
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekDelta: (Long) -> Unit,
-    onSeekCommit: (Long) -> Unit,
+    onSeekCommit: (Long, Boolean) -> Unit,
     onPreviousVideo: () -> Unit,
     onNextVideo: () -> Unit,
     onEnterPip: () -> Unit,
@@ -1035,11 +1035,10 @@ private fun PlayerGestureScreen(
 
     val uri = state.uri
     val thumbnailExtractor = if (appSettings.seekPreviewMode == SeekPreviewMode.THUMBNAIL && uri != null) {
-        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope) }
+        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope, context, uri, httpHeaders) }
         DisposableEffect(extractor) {
             onDispose { extractor.release() }
         }
-        LaunchedEffect(extractor) { extractor.open(context, uri, httpHeaders) }
         extractor
     } else {
         null
@@ -1080,7 +1079,7 @@ private fun PlayerGestureScreen(
             isPlaying = { engine?.state?.value?.isPlaying == true },
             pausePlayback = { engine?.pause() },
             resumePlayback = { engine?.play() },
-            commitSeek = { latestOnSeekCommit(it) }
+            commitSeek = { target, fast -> latestOnSeekCommit(target, fast) }
         )
     }
     DisposableEffect(seekScrubber) {
@@ -1088,19 +1087,25 @@ private fun PlayerGestureScreen(
     }
 
     var activeThumbnailExtractor by remember(engine) { mutableStateOf<SeekThumbnailExtractor?>(null) }
+    var keyframeSeekPreview by remember(engine) { mutableStateOf(false) }
 
     fun startSeekPreview() {
         activeThumbnailExtractor = latestThumbnailExtractor
+        val playback = latestState
+        val codec = playback.videoMeta?.codec
+        keyframeSeekPreview = playback.diagnostics.modules.decoder == "dav1d" ||
+            codec?.contains("AV1", ignoreCase = true) == true || codec.equals("av01", ignoreCase = true)
         seekScrubber.onStart(
             previewEnabled = latestSeekPreviewMode == SeekPreviewMode.REAL_TIME,
-            isLocalMedia = engine?.isLocalMedia() == true
+            isLocalMedia = engine?.isLocalMedia() == true,
+            keyframesOnly = keyframeSeekPreview
         )
     }
 
     fun updateSeekPreview(targetMs: Long, precision: PrecisionLevel) {
         activeThumbnailExtractor?.requestFrame(
             positionMs = targetMs,
-            exact = engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL
+            exact = !keyframeSeekPreview && (engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL)
         )
         seekScrubber.onUpdate(targetMs, precision)
     }
@@ -1110,9 +1115,10 @@ private fun PlayerGestureScreen(
         activeThumbnailExtractor = null
     }
 
-    fun finishSeekPreview(targetMs: Long) {
+    fun finishSeekPreview(targetMs: Long, allowKeyframe: Boolean) {
         clearSeekPreview()
-        seekScrubber.onCommit(targetMs)
+        val fast = allowKeyframe && keyframeSeekPreview && engine?.isLocalMedia() == true
+        seekScrubber.onCommit(targetMs, fast)
     }
 
     var unlockHideJob by remember { mutableStateOf<Job?>(null) }
@@ -1163,8 +1169,8 @@ private fun PlayerGestureScreen(
                     updateSeekPreview(targetMs, precision)
                 }
 
-                override fun onSeekCommit(targetMs: Long) {
-                    finishSeekPreview(targetMs)
+                override fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean) {
+                    finishSeekPreview(targetMs, allowKeyframe)
                 }
 
                 override fun onDoubleTapSeek(deltaMs: Long) {
@@ -1428,7 +1434,7 @@ private fun PlayerGestureScreen(
                                 .clickable { overlayInteractionTick++; showDecoderDialog = true }
                         ) {
                             Text(
-                                text = state.effectiveDecoderLabel,
+                                text = state.requestedDecoderMode.label,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1485,7 +1491,6 @@ private fun PlayerGestureScreen(
                             scrubPositionMs = startTarget
                             scrubPrecision = PrecisionLevel.NORMAL
                             startSeekPreview()
-                            updateSeekPreview(startTarget, PrecisionLevel.NORMAL)
                         },
                         onScrubMove = { target, precision, precisionChanged ->
                             overlayInteractionTick++
@@ -1499,8 +1504,9 @@ private fun PlayerGestureScreen(
                         onScrubFinish = { finalTarget ->
                             overlayInteractionTick++
                             isScrubbing = false
+                            val allowKeyframe = scrubPrecision == PrecisionLevel.NORMAL
                             scrubPrecision = PrecisionLevel.NORMAL
-                            finishSeekPreview(finalTarget)
+                            finishSeekPreview(finalTarget, allowKeyframe)
                         },
                         onScrubCancel = {
                             isScrubbing = false
@@ -1555,7 +1561,7 @@ private fun PlayerGestureScreen(
                         onClick = {
                             overlayInteractionTick++
                             if (state.positionMs >= 3_000L || !hasPrevious) {
-                                onSeekCommit(0L)
+                                onSeekCommit(0L, false)
                             } else {
                                 onPreviousVideo()
                             }
@@ -1772,16 +1778,72 @@ private fun PlayerGestureScreen(
             onDismissRequest = { showInfoDialog = false },
             title = { Text(stringResource(R.string.media_info)) },
             text = {
-                val metaText = state.videoMeta?.let { "${it.codec} ${it.width}x${it.height}" } ?: "unknown"
+                val unavailable = stringResource(R.string.diagnostics_unavailable)
+                val meta = state.videoMeta
+                val diagnostics = state.diagnostics
+                val modules = diagnostics.modules
+                val metaText = meta?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                    "${it.codec.orEmpty()} ${it.width}x${it.height}".trim()
+                } ?: meta?.codec ?: unavailable
+                val requested = stringResource(R.string.diagnostics_requested_decoder, state.requestedDecoderMode.label)
+                val active = stringResource(R.string.diagnostics_active_decoder, modules.decoder ?: unavailable)
+                val output = stringResource(R.string.diagnostics_video_output, modules.output ?: unavailable)
+                val depth = modules.decodedBitDepth?.let { stringResource(R.string.diagnostics_bits, it) }
+                val bitDepth = stringResource(R.string.diagnostics_bit_depth, depth ?: unavailable)
+                val sourceFps = stringResource(
+                    R.string.diagnostics_source_fps, diagnosticNumber(meta?.sourceFps, unavailable)
+                )
+                val displayedFps = stringResource(
+                    R.string.diagnostics_displayed_fps,
+                    diagnosticNumber(diagnostics.displayedFps, unavailable)
+                )
+                val decodeRate = stringResource(
+                    R.string.diagnostics_decode_rate,
+                    diagnosticNumber(diagnostics.decodedCountPerSecond, unavailable)
+                )
+                val counts = diagnostics.frameCounts
+                val frameCounts = if (counts != null) {
+                    stringResource(R.string.diagnostics_frame_counts, counts.decoded, counts.displayed, counts.lost)
+                } else {
+                    stringResource(R.string.diagnostics_frame_counts_missing, unavailable)
+                }
+                val loss = counts?.lossPercent?.let { stringResource(R.string.diagnostics_percent, it) }
+                val lossPercent = stringResource(R.string.diagnostics_loss, loss ?: unavailable)
+                val cpu = diagnostics.processCpuPercent?.let { stringResource(R.string.diagnostics_percent, it) }
+                val cpuPercent = stringResource(R.string.diagnostics_cpu, cpu ?: unavailable)
+                val thermal = stringResource(
+                    R.string.diagnostics_thermal, diagnostics.thermalStatus?.toString() ?: unavailable
+                )
+                val warning = if (diagnostics.sustainedFrameLoss) {
+                    stringResource(R.string.diagnostics_sustained_loss)
+                } else {
+                    null
+                }
+                val lowOutput = if (diagnostics.sustainedLowOutput) {
+                    stringResource(R.string.diagnostics_low_output)
+                } else {
+                    null
+                }
                 val subSummary = preparedSubtitles.firstOrNull()?.let {
                     "${it.displayName} (${it.detectedCharset ?: "raw"})"
                 } ?: "없음"
                 Text(
                     text = buildString {
                         appendLine("제목: ${state.title}")
-                        appendLine("요청 디코더: ${state.requestedDecoderMode.label}")
-                        appendLine("실제 표시: ${state.effectiveDecoderLabel}")
+                        appendLine(requested)
+                        appendLine(active)
+                        appendLine(output)
                         appendLine("비디오: $metaText")
+                        appendLine(bitDepth)
+                        appendLine(sourceFps)
+                        appendLine(displayedFps)
+                        appendLine(decodeRate)
+                        appendLine(frameCounts)
+                        appendLine(lossPercent)
+                        appendLine(cpuPercent)
+                        appendLine(thermal)
+                        if (warning != null) appendLine(warning)
+                        if (lowOutput != null) appendLine(lowOutput)
                         appendLine("화면비: ${state.aspectMode.label}")
                         appendLine("배속: ${state.playbackRate}x")
                         appendLine("줌: ${String.format(Locale.US, "%.2fx", zoomScale)}")
@@ -1790,6 +1852,7 @@ private fun PlayerGestureScreen(
                         appendLine("외부 자막: $subSummary")
                         appendLine("최근 fast-seek: ${if (state.fastSeekLatencyMs >= 0) "${state.fastSeekLatencyMs}ms" else "측정 전"}")
                     },
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -2341,6 +2404,9 @@ private fun PrecisionSeekBar(
         )
     }
 }
+
+private fun diagnosticNumber(value: Double?, unavailable: String): String =
+    value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: unavailable
 
 private fun formatDuration(ms: Long): String {
     val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)

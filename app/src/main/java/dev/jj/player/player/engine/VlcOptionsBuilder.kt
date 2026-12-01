@@ -19,6 +19,7 @@ data class VlcEngineConfig(
     val keystorePath: String? = null,
     val deblockingLevel: Int = 0,
     val frameSkip: Boolean = false,
+    val dav1dThreads: Int = 0,
     val videoOutputMode: VideoOutputMode = VideoOutputMode.AUTO,
     val subtitleEncoding: String = "MS949",
     val subtitleRelFontSize: Int = 16,
@@ -43,6 +44,10 @@ object VlcOptionsBuilder {
         options.add(if (config.frameSkip) "2" else "0")
         options.add("--avcodec-skip-idct")
         options.add(if (config.frameSkip) "2" else "0")
+
+        if (config.dav1dThreads in 1..16) {
+            options.add("--dav1d-thread-frames=${config.dav1dThreads}")
+        }
 
         when (config.videoOutputMode) {
             VideoOutputMode.AUTO -> Unit

@@ -11,7 +11,7 @@ data class PlayerState(
     val durationMs: Long = 0L,
     val playbackRate: Float = 1f,
     val requestedDecoderMode: DecoderMode = DecoderMode.AUTO,
-    val effectiveDecoderLabel: String = DecoderMode.AUTO.label,
+    val diagnostics: PlaybackDiagnostics = PlaybackDiagnostics(),
     val fallbackNotice: String? = null,
     val aspectMode: AspectMode = AspectMode.FIT,
     val videoMeta: VideoTrackMeta? = null,

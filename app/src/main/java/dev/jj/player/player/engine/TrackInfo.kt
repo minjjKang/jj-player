@@ -12,4 +12,11 @@ data class VideoTrackMeta(
     val height: Int,
     val frameRateNum: Int,
     val frameRateDen: Int
-)
+) {
+    val sourceFps: Double?
+        get() = if (frameRateNum > 0 && frameRateDen > 0) {
+            frameRateNum.toDouble() / frameRateDen
+        } else {
+            null
+        }
+}

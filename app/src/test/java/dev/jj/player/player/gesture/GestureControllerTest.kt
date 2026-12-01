@@ -1,6 +1,7 @@
 package dev.jj.player.player.gesture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,6 +18,7 @@ class GestureControllerTest {
         var lastPreviewMs = -1L
         var lastPreviewPrecision: PrecisionLevel? = null
         var lastCommitMs = -1L
+        var lastCommitAllowsKeyframe = false
         val doubleTapDeltas = mutableListOf<Long>()
         var lastBrightness = Float.NaN
         var lastVolume = Float.NaN
@@ -37,7 +39,10 @@ class GestureControllerTest {
             lastPreviewMs = targetMs
             lastPreviewPrecision = precision
         }
-        override fun onSeekCommit(targetMs: Long) { lastCommitMs = targetMs }
+        override fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean) {
+            lastCommitMs = targetMs
+            lastCommitAllowsKeyframe = allowKeyframe
+        }
         override fun onDoubleTapSeek(deltaMs: Long) { doubleTapDeltas += deltaMs }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
         override fun onVolumeChanged(level: Float) { lastVolume = level }
@@ -95,7 +100,22 @@ class GestureControllerTest {
 
         ctrl.onUp(650f, 80f)
         assertEquals(354_000L, cb.lastCommitMs)
+        assertTrue(cb.lastCommitAllowsKeyframe)
         assertNull(cb.lastHud)
+    }
+
+    @Test
+    fun `cancelling a swipe restores the exact starting position`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot()
+
+        ctrl.onDown(200f, 200f, snap)
+        ctrl.onMove(450f, 200f, snap)
+        ctrl.onCancel()
+
+        assertEquals(snap.positionMs, cb.lastCommitMs)
+        assertFalse(cb.lastCommitAllowsKeyframe)
     }
 
     @Test

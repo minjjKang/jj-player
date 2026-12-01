@@ -131,6 +131,7 @@ class SettingsActivity : ComponentActivity() {
 private enum class ActiveChoiceDialog {
     DECODER_MODE,
     DEBLOCKING,
+    DAV1D_THREADS,
     VIDEO_OUTPUT,
     MAX_BOOST,
     SEEK_PREVIEW_MODE,
@@ -272,10 +273,17 @@ private fun SettingsScreen(
                 onClick = { choiceDialog = ActiveChoiceDialog.DEBLOCKING }
             )
             SwitchSettingRow(
-                title = "프레임 스킵",
-                summary = "저사양 기기에서 비키프레임 건너뛰기 (다음 재생부터 적용)",
+                title = stringResource(R.string.avcodec_frame_skip),
+                summary = stringResource(R.string.avcodec_frame_skip_summary),
                 checked = settings.frameSkip,
                 onCheckedChange = { v -> onUpdate { it.copy(frameSkip = v) } }
+            )
+            ClickableSettingRow(
+                title = stringResource(R.string.dav1d_threads),
+                summary = stringResource(
+                    R.string.dav1d_threads_summary, dav1dThreadLabel(settings.dav1dThreads)
+                ),
+                onClick = { choiceDialog = ActiveChoiceDialog.DAV1D_THREADS }
             )
             ClickableSettingRow(
                 title = "비디오 출력 방식",
@@ -559,6 +567,14 @@ private fun SettingsScreen(
             onDismiss = { choiceDialog = null }
         )
 
+        ActiveChoiceDialog.DAV1D_THREADS -> SingleChoiceDialog(
+            title = stringResource(R.string.dav1d_threads),
+            options = (0..16).map { it.toString() to dav1dThreadLabel(it) },
+            selected = settings.dav1dThreads.toString(),
+            onSelect = { value -> onUpdate { it.copy(dav1dThreads = value.toIntOrNull() ?: 0) } },
+            onDismiss = { choiceDialog = null }
+        )
+
         ActiveChoiceDialog.VIDEO_OUTPUT -> SingleChoiceDialog(
             title = "비디오 출력 방식",
             options = VideoOutputMode.entries.map { it.name to it.label },
@@ -839,6 +855,13 @@ private fun seekPreviewModeLabel(mode: SeekPreviewMode): String = stringResource
         SeekPreviewMode.REAL_TIME -> R.string.seek_preview_real_time
     }
 )
+
+@Composable
+private fun dav1dThreadLabel(count: Int): String = if (count == 0) {
+    stringResource(R.string.dav1d_threads_auto)
+} else {
+    stringResource(R.string.dav1d_threads_count, count)
+}
 
 @Composable
 private fun SectionHeader(title: String) {

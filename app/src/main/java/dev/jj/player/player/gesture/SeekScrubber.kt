@@ -11,21 +11,23 @@ class SeekScrubber(
     private val pausePlayback: () -> Unit = {},
     private val resumePlayback: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val commitSeek: (Long) -> Unit = { performSeek(it, false) }
+    private val commitSeek: (targetMs: Long, fast: Boolean) -> Unit = performSeek
 ) {
     private var active = false
     private var previewEnabled = false
     private var isLocalMedia = true
+    private var keyframesOnly = false
     private var pausedForPrecision = false
     private var savedVolumePercent = 100
     private var lastPreviewSentAtMs = 0L
     private var lastSentTargetMs = -1L
 
-    fun onStart(previewEnabled: Boolean, isLocalMedia: Boolean) {
+    fun onStart(previewEnabled: Boolean, isLocalMedia: Boolean, keyframesOnly: Boolean = false) {
         onCancel()
         active = true
         this.previewEnabled = previewEnabled
         this.isLocalMedia = isLocalMedia
+        this.keyframesOnly = keyframesOnly
         pausedForPrecision = false
         lastPreviewSentAtMs = 0L
         lastSentTargetMs = -1L
@@ -39,30 +41,30 @@ class SeekScrubber(
 
     fun onUpdate(targetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
         if (!active || !previewEnabled) return
-        val useExact = isLocalMedia && (precision == PrecisionLevel.FINE || precision == PrecisionLevel.ULTRA_FINE)
-        if (useExact && !pausedForPrecision && isPlaying()) {
-            pausePlayback()
-            pausedForPrecision = true
-        }
-        val interval = if (useExact) {
-            localExactIntervalMs
-        } else if (isLocalMedia) {
-            localFastIntervalMs
-        } else {
-            networkFastIntervalMs
+        val useExact = !keyframesOnly && isLocalMedia &&
+            (precision == PrecisionLevel.FINE || precision == PrecisionLevel.ULTRA_FINE)
+        val interval = when {
+            !isLocalMedia -> networkFastIntervalMs
+            keyframesOnly -> maxOf(localFastIntervalMs, localExactIntervalMs)
+            useExact -> localExactIntervalMs
+            else -> localFastIntervalMs
         }
         val now = nowMs()
         if (now - lastPreviewSentAtMs < interval) return
         if (targetMs == lastSentTargetMs) return
+        if (useExact && !pausedForPrecision && isPlaying()) {
+            pausePlayback()
+            pausedForPrecision = true
+        }
         lastPreviewSentAtMs = now
         lastSentTargetMs = targetMs
         performSeek(targetMs, !useExact)
     }
 
-    fun onCommit(finalTargetMs: Long) {
+    fun onCommit(finalTargetMs: Long, fast: Boolean = false) {
         if (!active) return
         try {
-            commitSeek(finalTargetMs)
+            commitSeek(finalTargetMs, fast)
         } finally {
             onCancel()
         }

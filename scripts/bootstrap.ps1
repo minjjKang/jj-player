@@ -32,7 +32,7 @@ if (-not (Test-Path $taskManager)) {
     Copy-Item -LiteralPath "$taskExtract\cmdline-tools" -Destination "$taskSdk\cmdline-tools\latest" -Recurse
 }
 # sdkmanager presents any licenses that need review interactively.
-& $taskManager "--sdk_root=$taskSdk" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools'
+& $taskManager "--sdk_root=$taskSdk" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'ndk;27.2.12479018' 'cmake;3.22.1'
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$taskSdk\platforms\android-36\android.jar")) {
     throw 'SDK setup failed. Run sdkmanager --licenses, then retry.'
 }
