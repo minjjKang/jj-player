@@ -336,17 +336,10 @@ class PlayerActivity : ComponentActivity() {
             }
 
             MaterialTheme(colorScheme = darkColorScheme()) {
-                val headers = buildMap {
-                    val ua = currentRequest?.httpUserAgent?.takeIf { it.isNotBlank() }
-                        ?: currentSettings.userAgent.takeIf { it.isNotBlank() }
-                    if (ua != null) put("User-Agent", ua)
-                    currentRequest?.httpReferer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
-                }
                 PlayerGestureScreen(
                     state = playerState,
                     engine = engine,
                     appSettings = currentSettings,
-                    httpHeaders = headers,
                     inPipMode = uiInPipMode,
                     hasPrevious = uiPlaylist?.hasPrevious == true,
                     hasNext = uiPlaylist?.hasNext == true,
@@ -963,7 +956,6 @@ private fun PlayerGestureScreen(
     state: PlayerState,
     engine: PlayerEngine?,
     appSettings: AppSettings,
-    httpHeaders: Map<String, String>,
     inPipMode: Boolean,
     hasPrevious: Boolean,
     hasNext: Boolean,
@@ -1034,8 +1026,10 @@ private fun PlayerGestureScreen(
     var showRemainingTime by remember { mutableStateOf(false) }
 
     val uri = state.uri
-    val thumbnailExtractor = if (appSettings.seekPreviewMode == SeekPreviewMode.THUMBNAIL && uri != null) {
-        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope, context, uri, httpHeaders) }
+    val thumbnailExtractor = if (uri != null && engine?.isLocalMedia() == true &&
+        appSettings.seekPreviewMode == SeekPreviewMode.THUMBNAIL
+    ) {
+        val extractor = remember(uri) { SeekThumbnailExtractor(scope, context, uri) }
         DisposableEffect(extractor) {
             onDispose { extractor.release() }
         }
@@ -1105,7 +1099,7 @@ private fun PlayerGestureScreen(
     fun updateSeekPreview(targetMs: Long, precision: PrecisionLevel) {
         activeThumbnailExtractor?.requestFrame(
             positionMs = targetMs,
-            exact = !keyframeSeekPreview && (engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL)
+            exact = !keyframeSeekPreview
         )
         seekScrubber.onUpdate(targetMs, precision)
     }
@@ -1270,7 +1264,7 @@ private fun PlayerGestureScreen(
         val current = engine?.state?.value ?: latestState
         return PlaybackSnapshot(
             positionMs = current.positionMs,
-            durationMs = current.durationMs,
+            durationMs = if (current.isSeekable) current.durationMs else 0L,
             playbackRate = current.playbackRate,
             brightnessLevel = brightnessController.currentLevel(),
             volumeLevel = volumeController.currentLevel(),
@@ -1473,6 +1467,7 @@ private fun PlayerGestureScreen(
                     BottomSeekBarContainer(
                         displayPosMs = displayPosMs,
                         durationMs = state.durationMs,
+                        seekEnabled = state.isSeekable,
                         isPlaying = state.isPlaying,
                         bufferingPct = state.bufferingPct,
                         showRemainingTime = showRemainingTime,
@@ -1625,6 +1620,7 @@ private fun PlayerGestureScreen(
                 BottomSeekBarContainer(
                     displayPosMs = displayPosMs,
                     durationMs = state.durationMs,
+                    seekEnabled = false,
                     isPlaying = state.isPlaying,
                     bufferingPct = state.bufferingPct,
                     showRemainingTime = showRemainingTime,
@@ -2206,6 +2202,7 @@ private fun VlcDialogOverlay(
 private fun BottomSeekBarContainer(
     displayPosMs: Long,
     durationMs: Long,
+    seekEnabled: Boolean,
     isPlaying: Boolean,
     bufferingPct: Float,
     showRemainingTime: Boolean,
@@ -2230,6 +2227,7 @@ private fun BottomSeekBarContainer(
         PrecisionSeekBar(
             positionMs = displayPosMs,
             durationMs = durationMs,
+            seekEnabled = seekEnabled,
             isScrubbing = isScrubbing,
             onScrubStart = onScrubStart,
             onScrubMove = onScrubMove,
@@ -2313,6 +2311,7 @@ private fun BottomSeekBarContainer(
 private fun PrecisionSeekBar(
     positionMs: Long,
     durationMs: Long,
+    seekEnabled: Boolean,
     isScrubbing: Boolean,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
@@ -2341,7 +2340,8 @@ private fun PrecisionSeekBar(
             .fillMaxWidth()
             .height(36.dp)
             .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
+            .pointerInput(seekEnabled) {
+                if (!seekEnabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val curDuration = latestDurationMs

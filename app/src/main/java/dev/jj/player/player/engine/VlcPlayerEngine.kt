@@ -136,6 +136,7 @@ class VlcPlayerEngine(
             _state.update {
                 it.copy(
                     isPlaying = false,
+                    isSeekable = false,
                     positionMs = backgroundResumePositionMs,
                     ended = false
                 )
@@ -285,8 +286,10 @@ class VlcPlayerEngine(
                 uri = uri,
                 title = title,
                 isPlaying = false,
+                isSeekable = false,
                 bufferingPct = 0f,
                 positionMs = initialPositionMs,
+                durationMs = 0L,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
                 diagnostics = PlaybackDiagnostics(),
@@ -388,7 +391,7 @@ class VlcPlayerEngine(
         runCatching { mediaPlayer.stop() }
         stopDiagnostics(clearModules = true)
         closeCurrentPfd()
-        _state.update { it.copy(isPlaying = false) }
+        _state.update { it.copy(isPlaying = false, isSeekable = false) }
     }
 
     override fun togglePlayPause() {
@@ -398,11 +401,11 @@ class VlcPlayerEngine(
 
     override fun seekTo(positionMs: Long, fast: Boolean) {
         if (released) return
-        if (!runCatching { mediaPlayer.hasMedia() }.getOrDefault(false)) return
+        if (!runCatching { mediaPlayer.isSeekable }.getOrDefault(false)) return
         val duration = _state.value.durationMs
         val clamped = positionMs.coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
         val startedNs = if (fast) SystemClock.elapsedRealtimeNanos() else 0L
-        val seekOk = runCatching { mediaPlayer.setTime(clamped, fast) }.isSuccess
+        val seekOk = runCatching { mediaPlayer.setTime(clamped, fast) >= 0L }.getOrDefault(false)
         if (!seekOk) return
         resetDiagnosticWindow()
         val latency = if (fast) (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000L else _state.value.fastSeekLatencyMs
@@ -673,10 +676,11 @@ class VlcPlayerEngine(
             }
             MediaPlayer.Event.Playing -> {
                 val length = mediaPlayer.length.coerceAtLeast(0L)
+                val seekable = mediaPlayer.isSeekable
                 if (pendingSeekMs > 0L) {
                     val target = pendingSeekMs
                     pendingSeekMs = 0L
-                    mediaPlayer.setTime(target, false)
+                    if (seekable) mediaPlayer.setTime(target, false)
                 }
                 pendingAudioTrackId?.let { desiredAudio ->
                     pendingAudioTrackId = null
@@ -699,6 +703,7 @@ class VlcPlayerEngine(
                 _state.update {
                     it.copy(
                         isPlaying = true,
+                        isSeekable = seekable,
                         bufferingPct = 100f,
                         durationMs = length,
                         ended = false
@@ -721,10 +726,11 @@ class VlcPlayerEngine(
             }
             MediaPlayer.Event.Stopped -> {
                 stopDiagnostics(clearModules = true)
-                _state.update { it.copy(isPlaying = false) }
+                _state.update { it.copy(isPlaying = false, isSeekable = false) }
             }
             MediaPlayer.Event.EndReached -> {
                 stopDiagnostics(clearModules = true)
+                _state.update { it.copy(isSeekable = false) }
                 val current = _state.value
                 if (!isLocalMedia() && isPrematureEof(current.positionMs, current.durationMs) && current.uri != null) {
                     if (networkReconnectAttempts < MAX_NETWORK_RECONNECT_ATTEMPTS) {
@@ -766,11 +772,15 @@ class VlcPlayerEngine(
             MediaPlayer.Event.LengthChanged -> {
                 _state.update { it.copy(durationMs = event.lengthChanged.coerceAtLeast(0L)) }
             }
+            MediaPlayer.Event.SeekableChanged -> {
+                _state.update { it.copy(isSeekable = event.seekable) }
+            }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
                 refreshTracks()
             }
             MediaPlayer.Event.EncounteredError -> {
                 stopDiagnostics(clearModules = true)
+                _state.update { it.copy(isSeekable = false) }
                 val current = _state.value
                 if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {
                     swFallbackAttemptedForCurrentOpen = true

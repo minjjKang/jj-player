@@ -6,6 +6,7 @@ data class PlayerState(
     val uri: Uri? = null,
     val title: String = "",
     val isPlaying: Boolean = false,
+    val isSeekable: Boolean = false,
     val bufferingPct: Float = 100f,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,

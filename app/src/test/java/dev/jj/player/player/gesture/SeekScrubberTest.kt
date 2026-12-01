@@ -58,43 +58,30 @@ class SeekScrubberTest {
     }
 
     @Test
-    fun `keeps network previews fast-only at 400ms throttle even on fine precision`() {
+    fun `network scrub commits once without preview seeks or changes to playback`() {
         var fakeTime = 5_000L
-        var volume = 100
-        var playing = true
-        var pauseCalls = 0
         val seeks = mutableListOf<Pair<Long, Boolean>>()
 
         val scrubber = SeekScrubber(
-            networkFastIntervalMs = 400L,
-            getVolumePercent = { volume },
-            setVolumePercent = { volume = it },
+            getVolumePercent = { error("Network scrubbing must not read volume") },
+            setVolumePercent = { error("Network scrubbing must not change volume") },
             performSeek = { pos, fast -> seeks += pos to fast },
-            isPlaying = { playing },
-            pausePlayback = {
-                playing = false
-                pauseCalls++
-            },
+            isPlaying = { true },
+            pausePlayback = { error("Network scrubbing must not pause playback") },
             nowMs = { fakeTime }
         )
 
         scrubber.onStart(previewEnabled = true, isLocalMedia = false)
-        assertEquals(0, volume)
+        scrubber.onUpdate(30_000L, PrecisionLevel.NORMAL)
+        fakeTime = 5_600L
+        scrubber.onUpdate(36_000L, PrecisionLevel.FINE)
+        assertTrue(seeks.isEmpty())
+        scrubber.onCommit(36_500L)
 
-        scrubber.onUpdate(30_000L, PrecisionLevel.NORMAL) // sent fast=true
-        fakeTime = 5_200L
-        scrubber.onUpdate(35_000L, PrecisionLevel.NORMAL) // throttled (<400ms)
-        fakeTime = 5_450L
-        scrubber.onUpdate(36_000L, PrecisionLevel.FINE) // network stays fast=true, no pause
-        assertTrue(playing)
-        assertEquals(0, pauseCalls)
-
-        scrubber.onCommit(36_500L) // exact only on commit
-        assertEquals(
-            listOf(30_000L to true, 36_000L to true, 36_500L to false),
-            seeks
-        )
-        assertEquals(100, volume)
+        scrubber.onStart(previewEnabled = true, isLocalMedia = false)
+        scrubber.onUpdate(40_000L, PrecisionLevel.ULTRA_FINE)
+        scrubber.onCancel()
+        assertEquals(listOf(36_500L to false), seeks)
     }
 
     @Test

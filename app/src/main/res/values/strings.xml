@@ -3,7 +3,7 @@
     <string name="app_name">JJ Player</string>
     <string name="poc_header">JJ Player</string>
     <string name="settings_title">설정</string>
-    <string name="seek_preview_mode">탐색 중 영상 표시</string>
+    <string name="seek_preview_mode">로컬 영상 탐색 중 표시</string>
     <string name="seek_preview_thumbnail">재생 중 썸네일 표시</string>
     <string name="seek_preview_real_time">실시간 이동</string>
     <string name="swipe_seek_range">좌우 스와이프 탐색 범위</string>

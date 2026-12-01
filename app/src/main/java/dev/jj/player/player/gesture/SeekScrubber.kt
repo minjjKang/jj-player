@@ -2,7 +2,6 @@ package dev.jj.player.player.gesture
 
 class SeekScrubber(
     private val localFastIntervalMs: Long = 120L,
-    private val networkFastIntervalMs: Long = 400L,
     private val localExactIntervalMs: Long = 250L,
     private val getVolumePercent: () -> Int,
     private val setVolumePercent: (Int) -> Unit,
@@ -15,7 +14,6 @@ class SeekScrubber(
 ) {
     private var active = false
     private var previewEnabled = false
-    private var isLocalMedia = true
     private var keyframesOnly = false
     private var pausedForPrecision = false
     private var savedVolumePercent = 100
@@ -25,13 +23,13 @@ class SeekScrubber(
     fun onStart(previewEnabled: Boolean, isLocalMedia: Boolean, keyframesOnly: Boolean = false) {
         onCancel()
         active = true
-        this.previewEnabled = previewEnabled
-        this.isLocalMedia = isLocalMedia
+        // Remote inputs only seek on commit. Preview seeks can interrupt network reads.
+        this.previewEnabled = previewEnabled && isLocalMedia
         this.keyframesOnly = keyframesOnly
         pausedForPrecision = false
         lastPreviewSentAtMs = 0L
         lastSentTargetMs = -1L
-        if (previewEnabled) {
+        if (this.previewEnabled) {
             savedVolumePercent = getVolumePercent()
             if (savedVolumePercent > 0) {
                 setVolumePercent(0)
@@ -41,10 +39,9 @@ class SeekScrubber(
 
     fun onUpdate(targetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
         if (!active || !previewEnabled) return
-        val useExact = !keyframesOnly && isLocalMedia &&
+        val useExact = !keyframesOnly &&
             (precision == PrecisionLevel.FINE || precision == PrecisionLevel.ULTRA_FINE)
         val interval = when {
-            !isLocalMedia -> networkFastIntervalMs
             keyframesOnly -> maxOf(localFastIntervalMs, localExactIntervalMs)
             useExact -> localExactIntervalMs
             else -> localFastIntervalMs

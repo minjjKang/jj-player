@@ -17,12 +17,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** Opens the preview decoder on demand and keeps its lifetime on the IO worker. */
+/** Opens a local preview decoder on demand and keeps its lifetime on the IO worker. */
 class SeekThumbnailExtractor(
     scope: CoroutineScope,
     context: Context,
-    private val uri: Uri,
-    private val headers: Map<String, String>
+    private val uri: Uri
 ) {
     private data class ThumbnailRequest(val generation: Long, val positionMs: Long, val exact: Boolean)
 
@@ -114,7 +113,6 @@ class SeekThumbnailExtractor(
             when (uri.scheme?.lowercase()) {
                 "file" -> candidate.setDataSource(uri.path ?: return@runCatching false)
                 "content" -> candidate.setDataSource(appContext, uri)
-                "http", "https" -> candidate.setDataSource(uri.toString(), headers)
                 else -> return@runCatching false
             }
             true
