@@ -36,6 +36,7 @@ data class AppSettings(
     val autoSwFallback: Boolean = true,
     val deblockingLevel: Int = 0, // 0..4
     val frameSkip: Boolean = false,
+    val dav1dThreads: Int = 0,
     val videoOutputMode: String = VideoOutputMode.AUTO.name,
 
     // Audio
@@ -87,6 +88,7 @@ data class AppSettings(
     fun sanitized(): AppSettings = copy(
         defaultDecoderMode = DecoderMode.fromNameOrDefault(defaultDecoderMode).name,
         deblockingLevel = deblockingLevel.coerceIn(0, 4),
+        dav1dThreads = dav1dThreads.takeIf { it in 0..16 } ?: 0,
         videoOutputMode = VideoOutputMode.fromNameOrDefault(videoOutputMode).name,
         maxBoostPercent = maxBoostPercent.coerceIn(100, 200),
         seekRangeSeconds = seekRangeSeconds.coerceIn(30, 600),
@@ -133,6 +135,7 @@ data class AppSettings(
             keystorePath = keystorePath,
             deblockingLevel = clean.deblockingLevel,
             frameSkip = clean.frameSkip,
+            dav1dThreads = clean.dav1dThreads,
             videoOutputMode = VideoOutputMode.fromNameOrDefault(clean.videoOutputMode),
             subtitleEncoding = clean.fallbackEncoding,
             subtitleRelFontSize = clean.subtitleRelFontSize,

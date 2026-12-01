@@ -30,7 +30,7 @@
 | **ALLDOCUBE iPlay 80 mini Turbo** | **16 (SDK 36)** | **미지원 (`HW=0`)** — SW만 2종 (`c2.android.av1-dav1d.decoder` 1920x1088, `c2.android.av1.decoder` 1920x1920) | **지원** (`c2.mtk.hevc.decoder`, max 4096x2176, 10bit/HDR) | MediaTek (`c2.mtk.*` / `OMX.MTK.*`): H.264·HEVC·VP9 각 HW=4(max 4096x2176). MPEG-2·AC3·EAC3 HW=0. PoC 중 발견된 오디오 코덱 10bit/HDR 오표기 버그는 `DeviceCodecInspector.kt`에서 MIME별 프로필 매칭으로 수정 완료. |
 
 ### iPlay 80 mini Turbo PoC에서 얻은 설계 시사점
-1. **AV1 재생 정책**: 실측으로 AV1 HW가 없음(`HW=0`)이 확인되었으므로, iPlay 80 mini Turbo에서 AV1 재생 시 자동으로 `dav1d` SW 경로가 사용됨을 전제로 Phase 1 `DeviceCodecInspector` 보조 분기에 반영한다.
+1. **AV1 재생 정책**: iPlay 80 mini Turbo의 MediaCodec 목록은 AV1 HW 미지원(`HW=0`)을 보고했다. 1080p30 AV1 재생에서는 상세 로그로 `dav1d` 선택을 별도 확인했다. 기기 코덱 목록은 지원 현황 화면에서 계속 사용한다.
 2. **MTK `HW` (`:no-mediacodec-dr`) 동작**: Direct Rendering을 끄면 `c2.mtk.avc.decoder`의 `AMediaCodec.configure`가 실패하고 libVLC가 자동으로 SW 폴백한다. 실제 UI 배지에도 `SW로 전환됨`을 실시간 반영해야 혼동이 없다 (Phase 1 반영).
 3. **같은 폴더 자막 자동 감지와 외부 자막 충돌**: 동일 폴더에 `영상명.smi`가 있으면 libVLC 기본 자동 감지가 먼저 트랙을 잡아 intent로 넘긴 다른 자막보다 우선 선택될 수 있다. Phase 1/3에서 `--no-sub-autodetect-file` 또는 `:sub-language=none`을 적용하고 앱의 `SubtitleResolver`가 자막 선택을 일원화한다.
 4. **첫 실행 fontconfig 캐시 지연**: 앱 설치 후 최초 재생 시 시스템 폰트 스캔으로 약 17초 지연이 관찰되었다(이후 웜 실행은 즉시 재생). 앱 첫 진입 시 백그라운드 사전 초기화 또는 안내 문구를 검토한다.
@@ -63,3 +63,51 @@
   - 콜드 스타트 (`LauncherActivity`): `TotalTime = 241ms`, `WaitTime = 242ms`
   - 재생 메모리 (`PlayerActivity` / `sample.mp4` 3초 재생 시): `TOTAL PSS = 215,374 KB` (~210 MB, `Native Heap = 35,248 KB`, `Dalvik Heap = 14,300 KB`)
   - Home 이동 후 복귀(`onStop` → `onStart`) 시 영상 서피스 정상 복구 및 `AndroidRuntime:E` / `System.err:W` **0건** 확인
+
+## 5. AV1 재생 진단 (iPlay 80 mini Turbo)
+
+- 재생 화면의 **정보**에서 요청 모드, LibVLC 로그가 보고한 활성 디코더·영상 출력, 코덱·해상도·트랙 FPS, dav1d의 출력 비트 심도를 확인한다. 확인 가능한 데이터가 없으면 해당 필드를 확인 불가로 표시한다.
+- VLC 카운터에는 디코딩, 출력, 손실이 포함된다. 디코딩 카운터는 3.7.8 실측에서 고유 영상 프레임 수와 다르게 증가했다. 출력 FPS는 `displayedPictures` 구간 증가량을 실경과 시간으로 나눈다. 손실률의 분모는 표시와 손실의 합이다. 앱 프로세스 CPU는 코어 하나를 100%로 표시하며 Thermal Status는 Android가 보고하는 열 상태 코드다.
+- 구간 경고는 3회 연속 관측을 요구한다. 5% 이상의 VLC 프레임 손실 또는 원본 FPS와 배속 기준의 80% 미만인 출력을 각각 표시한다. 탐색, 버퍼링, 배속·트랙 변경, 일시정지 이후에는 구간 판정을 다시 시작한다. 가변 프레임 레이트 영상에서 공개된 트랙 FPS는 비교 기준이다.
+- 앱의 **상세 로그**를 켜면 `adb logcat -s PlaybackDiagnostics:I`로 측정 기록을 읽을 수 있다. `--stats` 기본 통계가 제공되지 않거나 모듈 로그를 다른 로거로 보내는 구성에서는 항목별 측정값이 비어 있을 수 있다.
+- [Big Buck Bunny 1080p30 AV1 8비트 샘플](https://test-videos.co.uk/bigbuckbunny/mp4-av1)에서 자동 8스레드·GLES2, 수동 4스레드·GLES2, 자동 8스레드·Android Display를 각각 확인했다. 세 단기 실행에서 관측된 VLC 손실 카운터는 0이었다. Android Display에서는 `I420 → RV16` 변환이 추가됐다. H.264 720p에서는 `mediacodec`과 `android_display`가 확인됐다.
+- 위 10초 샘플을 재인코딩 없이 이어 붙인 620초 파일을 자동 8스레드·GLES2로 연속 재생했다. 마지막 표본인 재생 위치 619.410초에서 출력 카운터 18,582, 손실 0을 기록했다. Thermal Status는 617개 표본에서 모두 0이었다.
+
+| 연속 재생 구간 | VLC 출력 FPS | 평균 앱 CPU |
+| --- | ---: | ---: |
+| 10–60초 | 30.18 | 142.6% |
+| 550–610초 | 30.08 | 166.7% |
+
+같은 620초 파일을 로컬에서 재생한 구버전과 진단 빌드를 Android SurfaceFlinger 표시 타임스탬프와 앱 프로세스 CPU 틱으로 비교했다. 각 빌드에서 재생 초기 3초 이후 약 22초를 한 번 측정했고, 상세 로그는 껐다. 두 실행의 시작과 종료 Thermal Status는 0이었다.
+
+| 빌드 | Surface 출력 FPS | 앱 CPU |
+| --- | ---: | ---: |
+| JJ Player `46d0cc4` | 30.00 | 106.7% |
+| JJ Player 진단 빌드 | 29.99 | 107.0% |
+
+[공식 VLC 3.7.1](https://download.videolan.org/pub/videolan/vlc-android/3.7.1/)과는 같은 파일을 Range 요청을 지원하는 로컬 HTTP 서버에서 재생해 비교했다. SurfaceFlinger의 실제 표시 시각과 앱 프로세스 CPU로 동일하게 집계했다. 공식 VLC의 재생 팁 화면이 닫힌 상태에서 약 22초를 측정했다. 두 앱 모두 Thermal Status는 시작과 종료 시 0이었다.
+
+| 앱 | HTTP Surface 출력 FPS | 앱 CPU |
+| --- | ---: | ---: |
+| JJ Player 진단 빌드 | 30.00 | 108.3% |
+| 공식 VLC 3.7.1 | 30.01 | 103.0% |
+
+위 비교에서 VLC 내부 손실 카운터를 확보한 대상은 진단 빌드다. 공식 VLC의 활성 디코더는 이 실행에서 확인되지 않았다.
+
+### 단기 AV1 샘플 검증
+
+자동 8스레드와 GLES2로 각 샘플을 한 번 재생했다. 구간 FPS와 CPU는 초기 준비 구간을 제외한 표본의 평균이고, 손실은 마지막 표본까지의 VLC 카운터다. 1080p60은 합성 패턴이고, 나머지는 같은 Big Buck Bunny 장면을 변환한 샘플이다.
+
+| 샘플 | VLC 출력 FPS | 앱 CPU | VLC 손실 |
+| --- | ---: | ---: | ---: |
+| 720p30 8비트 | 28.58 | 125.1% | 0 |
+| 1080p24 8비트 | 24.66 | 169.4% | 2 |
+| 1080p24 10비트 | 16.00 | 177.3% | 77 |
+| 1080p24 10비트, Film Grain 포함 | 23.83 | 253.4% | 15 |
+| 1080p60 8비트 | 60.10 | 153.1% | 0 |
+
+10비트 두 샘플에서 dav1d는 `I0AL`을 출력했고 GLES2 표시 전 `I420` 변환이 필요했다. 이 단기 실행에는 시작 시점과 집계 길이에 차이가 있어 디코딩 설정이나 Film Grain의 효과를 확정하려면 반복 측정이 필요하다. 전체 재생 설정의 기본값은 자동이다.
+
+Film Grain이 없는 1080p24 10비트 샘플은 순서를 바꿔 각 설정을 두 번씩 다시 재생했다. 여섯 실행에서 관측된 손실은 모두 0이었다. 평균 앱 CPU 범위는 자동 8스레드·GLES2 127.3–182.1%, 수동 4스레드·GLES2 123.2–124.9%, 자동 8스레드·Android Display 142.8–143.0%였다. Android Display는 `I0AL → RV16` 변환을 사용했다.
+
+재생 정보 화면에서 상세 로그를 끈 상태로 `dav1d`, `gles2`, 1920×1080, 8비트, 활성 외부 UTF-8 자막을 확인했다. 화면에서도 한글 자막이 렌더링됐다. 탐색 제스처로 약 34.7초에서 99.9초로 이동했고, 닫았다 다시 연 뒤 103.4초에서 재생을 확인했다. 로컬 HTTP로 연 AV1 샘플에서도 실제 출력이 있었다.

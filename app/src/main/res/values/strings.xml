@@ -89,4 +89,27 @@
     <string name="crash_log_cleared_toast">크래시 로그를 삭제했습니다</string>
     <string name="crash_log_exported_toast">크래시 로그를 파일로 내보냈습니다</string>
     <string name="export_log">내보내기</string>
+    <string name="avcodec_frame_skip">프레임 스킵 (avcodec)</string>
+    <string name="avcodec_frame_skip_summary">avcodec에서 비키프레임 건너뛰기 (다음 재생부터 적용)</string>
+    <string name="dav1d_threads">AV1 소프트웨어 디코딩 스레드 (dav1d)</string>
+    <string name="dav1d_threads_summary">%1$s · 다음 재생부터 적용</string>
+    <string name="dav1d_threads_auto">자동</string>
+    <string name="dav1d_threads_count">%1$d개 스레드</string>
+    <string name="diagnostics_unavailable">확인 불가</string>
+    <string name="diagnostics_requested_decoder">요청 모드: %1$s</string>
+    <string name="diagnostics_active_decoder">활성 디코더: %1$s</string>
+    <string name="diagnostics_video_output">활성 영상 출력: %1$s</string>
+    <string name="diagnostics_bits">%1$d비트</string>
+    <string name="diagnostics_bit_depth">디코더 출력 비트 심도: %1$s</string>
+    <string name="diagnostics_source_fps">원본 FPS: %1$s</string>
+    <string name="diagnostics_displayed_fps">구간 출력 FPS: %1$s</string>
+    <string name="diagnostics_decode_rate">VLC 디코딩 카운터/초: %1$s</string>
+    <string name="diagnostics_frame_counts">VLC 누적 카운터 (디코딩 / 출력 / 손실): %1$d / %2$d / %3$d</string>
+    <string name="diagnostics_frame_counts_missing">VLC 누적 카운터 (디코딩 / 출력 / 손실): %1$s</string>
+    <string name="diagnostics_percent">%1$.1f%%</string>
+    <string name="diagnostics_loss">VLC 출력 손실률: %1$s</string>
+    <string name="diagnostics_cpu">앱 CPU (코어 1개 = 100%%): %1$s</string>
+    <string name="diagnostics_thermal">Android Thermal Status: %1$s</string>
+    <string name="diagnostics_sustained_loss">출력 프레임 손실이 지속됩니다.</string>
+    <string name="diagnostics_low_output">출력 FPS가 원본 FPS와 배속 기준보다 계속 낮습니다.</string>
 </resources>

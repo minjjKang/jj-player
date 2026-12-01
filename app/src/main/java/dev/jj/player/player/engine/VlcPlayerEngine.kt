@@ -2,10 +2,14 @@ package dev.jj.player.player.engine
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,7 +24,7 @@ import java.io.File
 
 class VlcPlayerEngine(
     context: Context,
-    config: VlcEngineConfig = VlcEngineConfig(
+    private val config: VlcEngineConfig = VlcEngineConfig(
         keystorePath = File(context.getDir("keystore", Context.MODE_PRIVATE), "file").absolutePath
     )
 ) : PlayerEngine, MediaPlayer.EventListener {
@@ -28,12 +32,14 @@ class VlcPlayerEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dialogHandler = VlcDialogHandler()
-    private val libVlc = LibVLC(appContext, VlcOptionsBuilder.build(config))
+    private val vlcOptions = VlcOptionsBuilder.build(config)
+    private val libVlc = LibVLC(appContext, vlcOptions)
+    private val vlcDiagnostics = VlcDiagnostics(libVlc, vlcOptions)
+    private val diagnosticSampler = PlaybackDiagnosticsSampler()
+    private val powerManager = appContext.getSystemService(PowerManager::class.java)
     private val mediaPlayer = MediaPlayer(libVlc).apply {
         setEventListener(this@VlcPlayerEngine)
     }
-
-    private val codecReport: DeviceCodecReport by lazy { DeviceCodecInspector.inspect() }
 
     private var videoLayout: VLCVideoLayout? = null
     private var attachedToViews = false
@@ -59,6 +65,15 @@ class VlcPlayerEngine(
     private var pauseOncePlaying = false
     private var networkReconnectAttempts = 0
     private var lastReconnectPosMs = -1L
+    private var selectedVideoTrack = -1
+    private var diagnosticsStableAfterMs = 0L
+    private val diagnosticTick = object : Runnable {
+        override fun run() {
+            if (released || !_state.value.isPlaying) return
+            sampleDiagnostics()
+            mainHandler.postDelayed(this, 1_000L)
+        }
+    }
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -93,6 +108,7 @@ class VlcPlayerEngine(
             attachedToViews = false
         }
         videoLayout = null
+        resetDiagnosticWindow()
     }
 
     override fun onBackground(keepAudioPlaying: Boolean) {
@@ -113,6 +129,7 @@ class VlcPlayerEngine(
         } else {
             pauseOncePlaying = false
             runCatching { mediaPlayer.stop() }
+            stopDiagnostics(clearModules = true)
             closeCurrentPfd()
             detachVideoLayout()
             _state.update {
@@ -244,6 +261,11 @@ class VlcPlayerEngine(
         backgrounded = false
         runCatching { mediaPlayer.stop() }
         closeCurrentPfd()
+        mainHandler.removeCallbacks(diagnosticTick)
+        vlcDiagnostics.reset()
+        diagnosticSampler.reset()
+        selectedVideoTrack = -1
+        diagnosticsStableAfterMs = 0L
 
         currentDecoderMode = decoderMode
         pendingSeekMs = startPositionMs.coerceAtLeast(0L)
@@ -264,7 +286,7 @@ class VlcPlayerEngine(
                 positionMs = pendingSeekMs,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
-                effectiveDecoderLabel = decoderMode.label,
+                diagnostics = PlaybackDiagnostics(),
                 fallbackNotice = fallbackNotice,
                 aspectMode = aspectMode,
                 videoMeta = null,
@@ -348,6 +370,7 @@ class VlcPlayerEngine(
         if (released) return
         backgrounded = false
         runCatching { mediaPlayer.stop() }
+        stopDiagnostics(clearModules = true)
         closeCurrentPfd()
         _state.update { it.copy(isPlaying = false) }
     }
@@ -365,6 +388,7 @@ class VlcPlayerEngine(
         val startedNs = if (fast) SystemClock.elapsedRealtimeNanos() else 0L
         val seekOk = runCatching { mediaPlayer.setTime(clamped, fast) }.isSuccess
         if (!seekOk) return
+        resetDiagnosticWindow()
         val latency = if (fast) (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000L else _state.value.fastSeekLatencyMs
         _state.update {
             it.copy(
@@ -417,6 +441,7 @@ class VlcPlayerEngine(
         if (released) return
         val clamped = rate.coerceIn(0.25f, 4.0f)
         runCatching { mediaPlayer.rate = clamped }
+        resetDiagnosticWindow()
         _state.update { it.copy(playbackRate = clamped) }
     }
 
@@ -505,6 +530,7 @@ class VlcPlayerEngine(
         runCatching { mediaPlayer.release() }
         closeCurrentPfd()
         runCatching { Dialog.setCallbacks(libVlc, null) }
+        vlcDiagnostics.close()
         runCatching { libVlc.release() }
     }
 
@@ -512,6 +538,10 @@ class VlcPlayerEngine(
         val selectedAudio = mediaPlayer.audioTrack
         val selectedSpu = mediaPlayer.spuTrack
         val selectedVideo = mediaPlayer.videoTrack
+        if (selectedVideoTrack != selectedVideo) {
+            selectedVideoTrack = selectedVideo
+            resetDiagnosticWindow()
+        }
 
         val audioTracks = mediaPlayer.audioTracks?.map {
             TrackInfo(id = it.id, name = it.name, isSelected = it.id == selectedAudio)
@@ -536,44 +566,93 @@ class VlcPlayerEngine(
             )
         }
 
-        val effectiveLabel = computeEffectiveDecoderLabel(currentDecoderMode, meta?.codec)
-
         _state.update {
             it.copy(
                 videoMeta = meta,
                 audioTracks = audioTracks,
                 subtitleTracks = subtitleTracks,
-                videoTracks = videoTracks,
-                effectiveDecoderLabel = effectiveLabel
+                videoTracks = videoTracks
             )
         }
     }
 
-    private fun computeEffectiveDecoderLabel(mode: DecoderMode, codecFourCc: String?): String {
-        if (mode == DecoderMode.SW) return DecoderMode.SW.label
-        val mime = mapCodecToMime(codecFourCc) ?: return mode.label
-        val hasHw = codecReport.entriesByMime[mime]?.any { it.isHardware } == true
-        return if (hasHw) mode.label else "SW (기기 미지원)"
+    private fun resetDiagnosticWindow() {
+        diagnosticsStableAfterMs = SystemClock.elapsedRealtime() + 1_000L
+        diagnosticSampler.reset()
+        _state.update { current ->
+            current.copy(diagnostics = current.diagnostics.copy(
+                decodedCountPerSecond = null,
+                displayedFps = null,
+                processCpuPercent = null,
+                sustainedFrameLoss = false,
+                sustainedLowOutput = false
+            ))
+        }
     }
 
-    private fun mapCodecToMime(codec: String?): String? {
-        val lower = codec?.lowercase() ?: return null
-        return when {
-            lower.contains("h264") || lower.contains("avc") -> "video/avc"
-            lower.contains("hevc") || lower.contains("h265") || lower.contains("hvc1") -> "video/hevc"
-            lower.contains("av01") || lower.contains("av1") -> "video/av01"
-            lower.contains("vp9") || lower.contains("vp09") -> "video/x-vnd.on2.vp9"
-            lower.contains("mp2v") || lower.contains("mpeg") -> "video/mpeg2"
-            else -> null
+    private fun stopDiagnostics(clearModules: Boolean) {
+        mainHandler.removeCallbacks(diagnosticTick)
+        resetDiagnosticWindow()
+        if (clearModules) {
+            _state.update {
+                it.copy(diagnostics = it.diagnostics.copy(modules = ActiveVideoModules()))
+            }
+        }
+    }
+
+    private fun sampleDiagnostics() {
+        val current = _state.value
+        val now = SystemClock.elapsedRealtime()
+        val modules = vlcDiagnostics.read()
+        val frames = if (current.videoMeta != null || modules.decoder != null) {
+            val media = mediaPlayer.media
+            try {
+                media?.stats
+                    ?.takeIf { it.decodedVideo >= 0 && it.displayedPictures >= 0 && it.lostPictures >= 0 }
+                    ?.let { VideoFrameCounts(it.decodedVideo, it.displayedPictures, it.lostPictures) }
+            } finally {
+                media?.release()
+            }
+        } else {
+            null
+        }
+        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            powerManager?.currentThermalStatus
+        } else {
+            null
+        }
+        val reading = diagnosticSampler.sample(
+            timeMs = now,
+            cpuMs = Process.getElapsedCpuTime(),
+            frames = frames,
+            modules = modules,
+            thermalStatus = thermalStatus,
+            stablePlayback = !backgrounded && current.bufferingPct >= 100f &&
+                attachedToViews && now >= diagnosticsStableAfterMs,
+            expectedOutputFps = current.videoMeta?.sourceFps?.times(current.playbackRate)
+        )
+        _state.update { it.copy(diagnostics = reading) }
+        if (config.verboseLogs) {
+            Log.i("PlaybackDiagnostics",
+                "elapsed_ms=$now position_ms=${current.positionMs} rate=${current.playbackRate} " +
+                    "codec=${current.videoMeta?.codec} width=${current.videoMeta?.width} " +
+                    "height=${current.videoMeta?.height} source_fps=${current.videoMeta?.sourceFps} " +
+                    "decoder=${modules.decoder} vout=${modules.output} bit_depth=${modules.decodedBitDepth} " +
+                    "decoded=${frames?.decoded} displayed=${frames?.displayed} lost=${frames?.lost} " +
+                    "decoded_per_sec=${reading.decodedCountPerSecond} displayed_fps=${reading.displayedFps} " +
+                    "cpu_percent=${reading.processCpuPercent} thermal_status=$thermalStatus " +
+                    "sustained_loss=${reading.sustainedFrameLoss} low_output=${reading.sustainedLowOutput}")
         }
     }
 
     override fun onEvent(event: MediaPlayer.Event) {
+        if (released) return
         when (event.type) {
             MediaPlayer.Event.Opening -> {
                 _state.update { it.copy(bufferingPct = 0f, ended = false) }
             }
             MediaPlayer.Event.Buffering -> {
+                if (_state.value.bufferingPct >= 100f && event.buffering < 100f) resetDiagnosticWindow()
                 _state.update { it.copy(bufferingPct = event.buffering) }
             }
             MediaPlayer.Event.Playing -> {
@@ -610,6 +689,9 @@ class VlcPlayerEngine(
                     )
                 }
                 refreshTracks()
+                resetDiagnosticWindow()
+                mainHandler.removeCallbacks(diagnosticTick)
+                mainHandler.post(diagnosticTick)
                 if (pauseOncePlaying) {
                     pauseOncePlaying = false
                     mainHandler.postDelayed({
@@ -618,12 +700,15 @@ class VlcPlayerEngine(
                 }
             }
             MediaPlayer.Event.Paused -> {
+                stopDiagnostics(clearModules = false)
                 _state.update { it.copy(isPlaying = false) }
             }
             MediaPlayer.Event.Stopped -> {
+                stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false) }
             }
             MediaPlayer.Event.EndReached -> {
+                stopDiagnostics(clearModules = true)
                 val current = _state.value
                 if (!isLocalMedia() && isPrematureEof(current.positionMs, current.durationMs) && current.uri != null) {
                     if (networkReconnectAttempts < MAX_NETWORK_RECONNECT_ATTEMPTS) {
@@ -665,10 +750,11 @@ class VlcPlayerEngine(
             MediaPlayer.Event.LengthChanged -> {
                 _state.update { it.copy(durationMs = event.lengthChanged.coerceAtLeast(0L)) }
             }
-            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> {
+            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
                 refreshTracks()
             }
             MediaPlayer.Event.EncounteredError -> {
+                stopDiagnostics(clearModules = true)
                 val current = _state.value
                 if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {
                     swFallbackAttemptedForCurrentOpen = true

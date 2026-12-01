@@ -1,6 +1,7 @@
 .tools/
 .gradle/
 .kotlin/
+**/.cxx/
 **/build/
 local.properties
 keystore.properties
