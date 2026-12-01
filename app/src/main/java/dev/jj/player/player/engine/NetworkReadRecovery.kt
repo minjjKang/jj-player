@@ -1,7 +1,14 @@
 package dev.jj.player.player.engine
 
 internal class NetworkReadRecovery {
-    data class Attempt(val number: Int, val positionMs: Long)
+    data class Attempt(val number: Int, val positionMs: Long) {
+        fun delayMs(isLoopbackHttp: Boolean): Long = when {
+            // Give a loopback proxy time to recover from an upstream connection timeout.
+            isLoopbackHttp && number == 2 -> 2_500L
+            isLoopbackHttp && number == 3 -> 6_000L
+            else -> 600L
+        }
+    }
 
     private var attempts = 0
     private var resumePositionMs: Long? = null

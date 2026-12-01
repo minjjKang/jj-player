@@ -70,6 +70,27 @@ class NetworkReadRecoveryTest {
     }
 
     @Test
+    fun `HTTP loopback retries allow time for the upstream connection to recover`() {
+        val recovery = NetworkReadRecovery()
+        val delays = List(NetworkReadRecovery.MAX_ATTEMPTS) {
+            checkNotNull(recovery.nextAttempt(40_000L)).delayMs(isLoopbackHttp = true)
+        }
+
+        assertEquals(listOf(600L, 2_500L, 6_000L), delays)
+        assertNull(recovery.nextAttempt(40_000L))
+    }
+
+    @Test
+    fun `other inputs keep the original retry delay`() {
+        val recovery = NetworkReadRecovery()
+        repeat(NetworkReadRecovery.MAX_ATTEMPTS) {
+            val attempt = checkNotNull(recovery.nextAttempt(40_000L))
+            assertEquals(600L, attempt.delayMs(isLoopbackHttp = false))
+        }
+        assertNull(recovery.nextAttempt(40_000L))
+    }
+
+    @Test
     fun `playback progress replenishes retries and a manual seek updates the resume point`() {
         val recovery = NetworkReadRecovery()
         recovery.nextAttempt(40_000L)
