@@ -108,7 +108,7 @@ class SeekScrubberTest {
             setVolumePercent = { volume = it },
             performSeek = { pos, _ -> previews += pos },
             nowMs = { 5_000L },
-            commitSeek = { commits += it }
+            commitSeek = { target, _ -> commits += target }
         )
 
         scrubber.onStart(previewEnabled = false, isLocalMedia = false)
@@ -134,7 +134,7 @@ class SeekScrubberTest {
             pausePlayback = { playing = false },
             resumePlayback = { playing = true },
             nowMs = { 5_000L },
-            commitSeek = { commits += it }
+            commitSeek = { target, _ -> commits += target }
         )
 
         scrubber.onStart(previewEnabled = true, isLocalMedia = true)
@@ -148,5 +148,26 @@ class SeekScrubberTest {
         assertEquals(100, volume)
         assertTrue(playing)
         assertTrue(commits.isEmpty())
+    }
+
+    @Test
+    fun `AV1 previews stay on keyframes while the commit honors requested precision`() {
+        val seeks = mutableListOf<Pair<Long, Boolean>>()
+        val scrubber = SeekScrubber(
+            getVolumePercent = { 100 },
+            setVolumePercent = {},
+            performSeek = { target, fast -> seeks += target to fast },
+            isPlaying = { true },
+            pausePlayback = { error("Keyframe preview must not pause playback") },
+            nowMs = { 1_000L }
+        )
+
+        scrubber.onStart(previewEnabled = true, isLocalMedia = true, keyframesOnly = true)
+        scrubber.onUpdate(20_500L, PrecisionLevel.FINE)
+        scrubber.onCommit(21_000L)
+        scrubber.onStart(previewEnabled = false, isLocalMedia = true, keyframesOnly = true)
+        scrubber.onCommit(30_000L, fast = true)
+
+        assertEquals(listOf(20_500L to true, 21_000L to false, 30_000L to true), seeks)
     }
 }

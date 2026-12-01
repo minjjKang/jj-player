@@ -372,9 +372,9 @@ class PlayerActivity : ComponentActivity() {
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
                     onSeekDelta = { delta -> engine?.seekBy(delta) },
-                    onSeekCommit = { pos ->
-                        engine?.seekTo(pos, fast = false)
-                        engine?.state?.value?.let(::persistCurrentState)
+                    onSeekCommit = { pos, fast ->
+                        engine?.seekTo(pos, fast = fast)
+                        if (!fast) engine?.state?.value?.let(::persistCurrentState)
                     },
                     onPreviousVideo = { playRelativeFromPlaylist(-1) },
                     onNextVideo = { playRelativeFromPlaylist(1) },
@@ -983,7 +983,7 @@ private fun PlayerGestureScreen(
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekDelta: (Long) -> Unit,
-    onSeekCommit: (Long) -> Unit,
+    onSeekCommit: (Long, Boolean) -> Unit,
     onPreviousVideo: () -> Unit,
     onNextVideo: () -> Unit,
     onEnterPip: () -> Unit,
@@ -1035,11 +1035,10 @@ private fun PlayerGestureScreen(
 
     val uri = state.uri
     val thumbnailExtractor = if (appSettings.seekPreviewMode == SeekPreviewMode.THUMBNAIL && uri != null) {
-        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope) }
+        val extractor = remember(uri, httpHeaders) { SeekThumbnailExtractor(scope, context, uri, httpHeaders) }
         DisposableEffect(extractor) {
             onDispose { extractor.release() }
         }
-        LaunchedEffect(extractor) { extractor.open(context, uri, httpHeaders) }
         extractor
     } else {
         null
@@ -1080,7 +1079,7 @@ private fun PlayerGestureScreen(
             isPlaying = { engine?.state?.value?.isPlaying == true },
             pausePlayback = { engine?.pause() },
             resumePlayback = { engine?.play() },
-            commitSeek = { latestOnSeekCommit(it) }
+            commitSeek = { target, fast -> latestOnSeekCommit(target, fast) }
         )
     }
     DisposableEffect(seekScrubber) {
@@ -1088,19 +1087,25 @@ private fun PlayerGestureScreen(
     }
 
     var activeThumbnailExtractor by remember(engine) { mutableStateOf<SeekThumbnailExtractor?>(null) }
+    var keyframeSeekPreview by remember(engine) { mutableStateOf(false) }
 
     fun startSeekPreview() {
         activeThumbnailExtractor = latestThumbnailExtractor
+        val playback = latestState
+        val codec = playback.videoMeta?.codec
+        keyframeSeekPreview = playback.diagnostics.modules.decoder == "dav1d" ||
+            codec?.contains("AV1", ignoreCase = true) == true || codec.equals("av01", ignoreCase = true)
         seekScrubber.onStart(
             previewEnabled = latestSeekPreviewMode == SeekPreviewMode.REAL_TIME,
-            isLocalMedia = engine?.isLocalMedia() == true
+            isLocalMedia = engine?.isLocalMedia() == true,
+            keyframesOnly = keyframeSeekPreview
         )
     }
 
     fun updateSeekPreview(targetMs: Long, precision: PrecisionLevel) {
         activeThumbnailExtractor?.requestFrame(
             positionMs = targetMs,
-            exact = engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL
+            exact = !keyframeSeekPreview && (engine?.isLocalMedia() == true || precision != PrecisionLevel.NORMAL)
         )
         seekScrubber.onUpdate(targetMs, precision)
     }
@@ -1110,9 +1115,9 @@ private fun PlayerGestureScreen(
         activeThumbnailExtractor = null
     }
 
-    fun finishSeekPreview(targetMs: Long) {
+    fun finishSeekPreview(targetMs: Long, fast: Boolean = false) {
         clearSeekPreview()
-        seekScrubber.onCommit(targetMs)
+        seekScrubber.onCommit(targetMs, fast)
     }
 
     var unlockHideJob by remember { mutableStateOf<Job?>(null) }
@@ -1485,7 +1490,6 @@ private fun PlayerGestureScreen(
                             scrubPositionMs = startTarget
                             scrubPrecision = PrecisionLevel.NORMAL
                             startSeekPreview()
-                            updateSeekPreview(startTarget, PrecisionLevel.NORMAL)
                         },
                         onScrubMove = { target, precision, precisionChanged ->
                             overlayInteractionTick++
@@ -1499,8 +1503,10 @@ private fun PlayerGestureScreen(
                         onScrubFinish = { finalTarget ->
                             overlayInteractionTick++
                             isScrubbing = false
+                            val fast = keyframeSeekPreview && scrubPrecision == PrecisionLevel.NORMAL &&
+                                engine?.isLocalMedia() == true
                             scrubPrecision = PrecisionLevel.NORMAL
-                            finishSeekPreview(finalTarget)
+                            finishSeekPreview(finalTarget, fast)
                         },
                         onScrubCancel = {
                             isScrubbing = false
@@ -1555,7 +1561,7 @@ private fun PlayerGestureScreen(
                         onClick = {
                             overlayInteractionTick++
                             if (state.positionMs >= 3_000L || !hasPrevious) {
-                                onSeekCommit(0L)
+                                onSeekCommit(0L, false)
                             } else {
                                 onPreviousVideo()
                             }
