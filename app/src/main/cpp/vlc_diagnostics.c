@@ -1,5 +1,6 @@
 #include <android/log.h>
 #include <dlfcn.h>
+#include <inttypes.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -101,14 +102,13 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
                    const char *format, va_list args)
 {
     Diagnostics *data = opaque;
-    const char *module = NULL;
-    // The MP4 demuxer disables the track on a failed sample read and may report normal EOF.
+    const char *type = NULL;
+    // The packaged LibVLC can report this MP4 warning under the "libvlc" module.
     const int mp4_sample_read = level == VLC_WARNING &&
-        strstr(format, "will be disabled (eof?): Failed to read ") != NULL &&
-        strstr(format, " bytes sample at ") != NULL;
+        strcmp(format, "track[0x%x] will be disabled (eof?): Failed to read %d bytes sample at %" PRIu64) == 0;
     if (mp4_sample_read || level >= data->minimum_log_level)
-        data->get_context(ctx, &module, NULL, NULL);
-    if (mp4_sample_read && module != NULL && strcmp(module, "mp4") == 0) {
+        data->get_object(ctx, &type, NULL, NULL);
+    if (mp4_sample_read && type != NULL && strcmp(type, "demux") == 0) {
         pthread_mutex_lock(&data->lock);
         data->mp4_read_failure_ms = monotonic_ms();
         pthread_mutex_unlock(&data->lock);
@@ -122,8 +122,8 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
     }
 
     if (level >= data->minimum_log_level) {
-        const char *type = NULL;
-        data->get_object(ctx, &type, NULL, NULL);
+        const char *module = NULL;
+        data->get_context(ctx, &module, NULL, NULL);
         char message[2048];
         vsnprintf(message, sizeof(message), format, args);
         int priority = level == VLC_DEBUG ? ANDROID_LOG_DEBUG
