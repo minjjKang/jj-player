@@ -57,6 +57,15 @@ internal class NetworkReadRecovery {
             return isNetwork && (recentHttpSampleFailure || interruptedReopen || prematureEof)
         }
 
+        fun shouldReconnectOnStartupEnd(
+            isHttp: Boolean,
+            host: String?,
+            hasPlayed: Boolean,
+            durationMs: Long,
+            interactivePromptShown: Boolean
+        ): Boolean = isHttp && !hasPlayed && durationMs == 0L &&
+            !interactivePromptShown && isLoopbackHost(host)
+
         fun isLoopbackHost(host: String?): Boolean {
             if (host.equals("localhost", ignoreCase = true) || host == "::1" || host == "[::1]") {
                 return true

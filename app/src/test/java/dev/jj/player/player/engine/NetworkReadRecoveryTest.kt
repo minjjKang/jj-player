@@ -34,6 +34,30 @@ class NetworkReadRecoveryTest {
     }
 
     @Test
+    fun `loopback HTTP startup EOF starts recovery at the saved position`() {
+        val savedPositionMs = 40_000L
+        assertFalse(shouldReconnect(positionMs = savedPositionMs, durationMs = 0L))
+        assertTrue(shouldReconnectOnStartupEnd())
+
+        val recovery = NetworkReadRecovery()
+        val target = recovery.resumePosition(positionMs = savedPositionMs, durationMs = 0L)
+        assertEquals(NetworkReadRecovery.Attempt(1, savedPositionMs), recovery.nextAttempt(target))
+    }
+
+    @Test
+    fun `startup EOF recovery requires a loopback HTTP input that never played or reported a length`() {
+        assertFalse(shouldReconnectOnStartupEnd(isHttp = false))
+        assertFalse(shouldReconnectOnStartupEnd(host = "192.168.0.1"))
+        assertFalse(shouldReconnectOnStartupEnd(hasPlayed = true))
+        assertFalse(shouldReconnectOnStartupEnd(durationMs = 1_000L))
+    }
+
+    @Test
+    fun `an input that showed an interactive prompt keeps its existing startup EOF handling`() {
+        assertFalse(shouldReconnectOnStartupEnd(interactivePromptShown = true))
+    }
+
+    @Test
     fun `reconnects stay bounded when subsequent inputs never reach their resume point`() {
         val recovery = NetworkReadRecovery()
         assertEquals(NetworkReadRecovery.Attempt(1, 40_000L), recovery.nextAttempt(40_000L))
@@ -93,5 +117,15 @@ class NetworkReadRecoveryTest {
         isNetwork: Boolean = true
     ): Boolean = NetworkReadRecovery.shouldReconnectOnEnd(
         isNetwork, sampleFailure, interruptedReopen, positionMs, durationMs
+    )
+
+    private fun shouldReconnectOnStartupEnd(
+        isHttp: Boolean = true,
+        host: String = "127.0.0.1",
+        hasPlayed: Boolean = false,
+        durationMs: Long = 0L,
+        interactivePromptShown: Boolean = false
+    ): Boolean = NetworkReadRecovery.shouldReconnectOnStartupEnd(
+        isHttp, host, hasPlayed, durationMs, interactivePromptShown
     )
 }

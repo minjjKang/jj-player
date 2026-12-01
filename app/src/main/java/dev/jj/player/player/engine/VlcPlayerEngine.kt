@@ -273,6 +273,7 @@ class VlcPlayerEngine(
         runCatching { mediaPlayer.stop() }
         // LibVLC queues its Java callbacks on the main thread. Discard events from the old input.
         mediaPlayer.setEventListener(this)
+        dialogHandler.resetInteractivePromptHistory()
         inputTerminated = false
         hasPlayedCurrentInput = false
         recoveringNetworkInput = recoveringNetwork
@@ -398,6 +399,7 @@ class VlcPlayerEngine(
                     inputTerminated = false
                     hasPlayedCurrentInput = false
                     mediaPlayer.setEventListener(this)
+                    dialogHandler.resetInteractivePromptHistory()
                     vlcDiagnostics.reset()
                 }
                 mediaPlayer.play()
@@ -829,14 +831,21 @@ class VlcPlayerEngine(
                 stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if (NetworkReadRecovery.shouldReconnectOnEnd(
-                        isNetwork = current.uri != null && !isLocalMedia(),
-                        recentHttpSampleFailure = hasRecentHttpSampleFailure(),
-                        interruptedReopen = recoveringNetworkInput && !hasPlayedCurrentInput,
-                        positionMs = current.positionMs,
-                        durationMs = current.durationMs
-                    )
-                ) {
+                val startupEof = NetworkReadRecovery.shouldReconnectOnStartupEnd(
+                    isHttp = isHttpMedia(),
+                    host = current.uri?.host,
+                    hasPlayed = hasPlayedCurrentInput,
+                    durationMs = current.durationMs,
+                    interactivePromptShown = dialogHandler.interactivePromptShown
+                )
+                val unexpectedEnd = NetworkReadRecovery.shouldReconnectOnEnd(
+                    isNetwork = current.uri != null && !isLocalMedia(),
+                    recentHttpSampleFailure = hasRecentHttpSampleFailure(),
+                    interruptedReopen = recoveringNetworkInput && !hasPlayedCurrentInput,
+                    positionMs = current.positionMs,
+                    durationMs = current.durationMs
+                )
+                if (startupEof || unexpectedEnd) {
                     reconnectAfterReadFailure()
                 } else {
                     networkRecovery.reset()
