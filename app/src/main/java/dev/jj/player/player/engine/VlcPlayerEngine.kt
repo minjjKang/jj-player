@@ -554,8 +554,10 @@ class VlcPlayerEngine(
     }
 
     private fun cancelPendingReopen() {
-        pendingReopen?.let { mainHandler.removeCallbacks(it) }
+        val action = pendingReopen ?: return
+        mainHandler.removeCallbacks(action)
         pendingReopen = null
+        clearFallbackNotice()
     }
 
     private fun reconnectAfterReadFailure() {
@@ -563,33 +565,36 @@ class VlcPlayerEngine(
         val resumePosition = networkRecovery.resumePosition(current.positionMs, current.durationMs)
         val attempt = networkRecovery.nextAttempt(resumePosition)
         val isHttp = isHttpMedia()
+        val isLoopbackHttp = isLoopbackHttpMedia()
         recoveringNetworkInput = isHttp
         dialogHandler.clearError()
-        _state.update { it.copy(positionMs = resumePosition) }
         if (attempt == null) {
-            val message = if (isHttp && NetworkReadRecovery.isLoopbackHost(current.uri?.host)) {
+            val message = if (isLoopbackHttp) {
                 R.string.loopback_playback_read_error
             } else {
                 R.string.network_playback_read_error
             }
             _state.update {
                 it.copy(
+                    positionMs = resumePosition,
                     fallbackNotice = null,
                     errorMessage = appContext.getString(message)
                 )
             }
             return
         }
-        postReopen(RECONNECT_DELAY_MS) {
+        postReopen(attempt.delayMs(isLoopbackHttp)) {
             reopenCurrent(
                 decoderMode = currentDecoderMode,
                 resumePosMs = attempt.positionMs,
-                fallbackNotice = appContext.getString(
-                    R.string.network_playback_reconnecting, attempt.number, NetworkReadRecovery.MAX_ATTEMPTS
-                ),
+                fallbackNotice = null,
                 recoveringNetwork = isHttp
             )
         }
+        val notice = appContext.getString(
+            R.string.network_playback_reconnecting, attempt.number, NetworkReadRecovery.MAX_ATTEMPTS
+        )
+        _state.update { it.copy(positionMs = resumePosition, fallbackNotice = notice) }
     }
 
     override fun selectAudioTrack(trackId: Int) {
@@ -661,6 +666,7 @@ class VlcPlayerEngine(
     override fun release() {
         if (released) return
         released = true
+        cancelPendingReopen()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { mediaPlayer.setEventListener(null) }
         detachVideoLayout()
@@ -924,9 +930,5 @@ class VlcPlayerEngine(
                 }
             }
         }
-    }
-
-    companion object {
-        private const val RECONNECT_DELAY_MS = 600L
     }
 }
