@@ -131,8 +131,8 @@ class GestureControllerTest {
 
         ctrl.onMove(375f, 250f, snap)
         assertEquals(3_750L, cb.lastPreviewMs)
-        ctrl.onUp(375f, 250f)
-        assertEquals(3_750L, cb.lastCommitMs)
+        ctrl.onUp(350f, 250f)
+        assertEquals(3_700L, cb.lastCommitMs)
     }
 
     @Test

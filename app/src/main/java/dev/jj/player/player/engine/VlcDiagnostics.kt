@@ -38,6 +38,8 @@ internal class VlcDiagnostics(libVlc: LibVLC, options: List<String>) : AutoClose
         if (handle != 0L) nativeReset(handle)
     }
 
+    fun decoderReadyCount(): Long? = if (handle != 0L) nativeDecoderReadyCount(handle) else null
+
     override fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0L
@@ -45,6 +47,7 @@ internal class VlcDiagnostics(libVlc: LibVLC, options: List<String>) : AutoClose
 
     private external fun nativeOpen(instance: Long, minimumLogLevel: Int): Long
     private external fun nativeRead(handle: Long): Array<String?>?
+    private external fun nativeDecoderReadyCount(handle: Long): Long
     private external fun nativeReset(handle: Long)
     private external fun nativeClose(handle: Long)
 

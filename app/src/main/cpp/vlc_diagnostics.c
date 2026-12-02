@@ -34,12 +34,21 @@ typedef struct {
     pthread_mutex_t lock;
     Module decoder;
     Module output;
+    jlong decoderReadyCount;
     char chroma[5];
 } Diagnostics;
 
 static void capture(Diagnostics *data, const libvlc_log_t *ctx,
                     const char *format, va_list args)
 {
+    // In LibVLC 3 this is emitted after the input has waited for its decoders
+    // during preroll. Use it only to pace requests, never as a displayed PTS.
+    if (strcmp(format, "Decoder wait done in %d ms") == 0) {
+        pthread_mutex_lock(&data->lock);
+        data->decoderReadyCount++;
+        pthread_mutex_unlock(&data->lock);
+        return;
+    }
     const int selected = strcmp(format, "using %s module \"%s\"") == 0;
     const int removed = strcmp(format, "removing module \"%s\"") == 0;
     const int video_format = strstr(format, ", 4cc ") != NULL;
@@ -176,6 +185,19 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeRead(
         (*env)->DeleteLocalRef(env, item);
     }
     return result;
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_jj_player_player_engine_VlcDiagnostics_nativeDecoderReadyCount(
+        JNIEnv *env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    Diagnostics *data = (Diagnostics *)(uintptr_t)handle;
+    pthread_mutex_lock(&data->lock);
+    jlong count = data->decoderReadyCount;
+    pthread_mutex_unlock(&data->lock);
+    return count;
 }
 
 JNIEXPORT void JNICALL

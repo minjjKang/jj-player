@@ -65,6 +65,7 @@ class VlcPlayerEngine(
     private var backgroundWasPlaying = false
     private var savedVideoTrackId: Int? = null
     private var pauseOncePlaying = false
+    private var resumeAfterScrub = false
     private var networkReconnectAttempts = 0
     private var lastReconnectPosMs = -1L
     private var selectedVideoTrack = -1
@@ -81,6 +82,11 @@ class VlcPlayerEngine(
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     override val activeDialog: StateFlow<ActiveVlcDialog?> = dialogHandler.activeDialog
+    override fun decoderReadyCount(): Long? = vlcDiagnostics.decoderReadyCount()
+
+    override fun currentPositionMs(): Long =
+        if (released) _state.value.positionMs
+        else runCatching { mediaPlayer.time }.getOrNull()?.takeIf { it >= 0L } ?: _state.value.positionMs
 
     init {
         Dialog.setCallbacks(libVlc, dialogHandler)
@@ -118,6 +124,8 @@ class VlcPlayerEngine(
             detachVideoLayout()
             return
         }
+        if (keepAudioPlaying) resumeAfterSeekPreview()
+        resumeAfterScrub = false
         backgrounded = true
         backgroundKeepAudio = keepAudioPlaying
         backgroundWasPlaying = _state.value.isPlaying || runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
@@ -264,6 +272,7 @@ class VlcPlayerEngine(
     ) {
         if (released) return
         backgrounded = false
+        resumeAfterScrub = false
         runCatching { mediaPlayer.stop() }
         closeCurrentPfd()
         mainHandler.removeCallbacks(diagnosticTick)
@@ -366,6 +375,7 @@ class VlcPlayerEngine(
     }
 
     override fun play() {
+        resumeAfterScrub = false
         if (released) return
         runCatching {
             val playerState = mediaPlayer.playerState
@@ -381,6 +391,7 @@ class VlcPlayerEngine(
     }
 
     override fun pause() {
+        resumeAfterScrub = false
         if (released) return
         runCatching {
             if (mediaPlayer.isPlaying) {
@@ -389,7 +400,22 @@ class VlcPlayerEngine(
         }
     }
 
+    override fun pauseForSeekPreview() {
+        if (released || backgrounded) return
+        if (runCatching { mediaPlayer.isPlaying }.getOrDefault(false)) {
+            resumeAfterScrub = runCatching { mediaPlayer.pause() }.isSuccess
+        }
+    }
+
+    override fun resumeAfterSeekPreview() {
+        if (!resumeAfterScrub) return
+        resumeAfterScrub = false
+        // A short tap can end before VLC reports the pause requested on touch-down.
+        if (!released && !backgrounded && !_state.value.ended) runCatching { mediaPlayer.play() }
+    }
+
     override fun stop() {
+        resumeAfterScrub = false
         if (released) return
         backgrounded = false
         runCatching { mediaPlayer.stop() }
@@ -737,6 +763,7 @@ class VlcPlayerEngine(
                 _state.update { it.copy(isPlaying = false) }
             }
             MediaPlayer.Event.EndReached -> {
+                resumeAfterScrub = false
                 stopDiagnostics(clearModules = true)
                 val current = _state.value
                 if (!isLocalMedia() && isPrematureEof(current.positionMs, current.durationMs) && current.uri != null) {
@@ -786,6 +813,7 @@ class VlcPlayerEngine(
                 refreshTracks()
             }
             MediaPlayer.Event.EncounteredError -> {
+                resumeAfterScrub = false
                 stopDiagnostics(clearModules = true)
                 val current = _state.value
                 if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {

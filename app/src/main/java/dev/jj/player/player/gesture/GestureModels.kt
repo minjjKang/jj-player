@@ -18,7 +18,7 @@ enum class HapticCue {
 }
 
 sealed interface GestureHudState {
-    data class Seek(val startPositionMs: Long) : GestureHudState
+    data class Seek(val startPositionMs: Long, val targetMs: Long) : GestureHudState
 
     data class Brightness(
         val level: Float // -1f = auto, 0f..1f = manual

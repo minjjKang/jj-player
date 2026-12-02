@@ -48,8 +48,6 @@ class GestureController(
     private var anchorX = 0f
     private var startSeekTimeMs = 0L
     private var seekDurationMs = 0L
-    private var currentSeekTargetMs = 0L
-    private var currentPrecision = PrecisionLevel.NORMAL
     private var hitBoundary = false
     private var toggledOverlayOnFirstTap = false
 
@@ -119,7 +117,6 @@ class GestureController(
                     startSeekTimeMs = snapshot.positionMs
                     anchorX = downX
                     seekDurationMs = snapshot.durationMs
-                    currentPrecision = PrecisionLevel.NORMAL
                     hitBoundary = false
                     callback.onSeekStart()
                     updateSeek(x)
@@ -174,7 +171,7 @@ class GestureController(
             }
 
             State.SEEKING -> {
-                callback.onSeekCommit(currentSeekTargetMs)
+                callback.onSeekCommit(rawSeekTarget(x).coerceIn(0L, seekDurationMs))
                 resetToIdle()
             }
 
@@ -304,12 +301,15 @@ class GestureController(
         triggerHaptic(HapticCue.STEP)
     }
 
-    private fun updateSeek(x: Float) {
+    private fun rawSeekTarget(x: Float): Long {
         val fraction = (x - anchorX) / viewWidth
         val durationBasedRangeMs = (seekDurationMs / 4).coerceAtLeast(1L)
         val fullWidthSeekMs = minOf(durationBasedRangeMs, config.seekRangeMs)
-        val deltaFromAnchor = (fraction * fullWidthSeekMs).toLong()
-        val rawTarget = anchorTimeMs + deltaFromAnchor
+        return anchorTimeMs + (fraction * fullWidthSeekMs).toLong()
+    }
+
+    private fun updateSeek(x: Float) {
+        val rawTarget = rawSeekTarget(x)
         val clamped = rawTarget.coerceIn(0L, seekDurationMs.coerceAtLeast(0L))
 
         val atBoundary = (rawTarget <= 0L || rawTarget >= seekDurationMs) && seekDurationMs > 0L
@@ -317,10 +317,8 @@ class GestureController(
             triggerHaptic(HapticCue.BOUNDARY)
         }
         hitBoundary = atBoundary
-        currentSeekTargetMs = clamped
-
         callback.onSeekPreview(clamped, PrecisionLevel.NORMAL)
-        callback.onHudChanged(GestureHudState.Seek(startPositionMs = startSeekTimeMs))
+        callback.onHudChanged(GestureHudState.Seek(startSeekTimeMs, clamped))
     }
 
     private fun updateBrightness(y: Float) {
