@@ -49,6 +49,7 @@ class VlcPlayerEngine(
 
     private var pendingSeekMs = 0L
     private var mediaHasInitialStartTime = false
+    private var selectFirstExternalSubtitle = true
     private var pendingSubtitleUris: List<Uri> = emptyList()
     private var pendingAudioTrackId: Int? = null
     private var pendingSubtitleTrackId: Int? = null
@@ -192,7 +193,8 @@ class VlcPlayerEngine(
             playbackRate = current.playbackRate,
             subtitleUris = pendingSubtitleUris,
             preferredAudioTrackId = current.audioTracks.firstOrNull { it.isSelected }?.id ?: pendingAudioTrackId,
-            preferredSubtitleTrackId = current.subtitleTracks.firstOrNull { it.isSelected }?.id ?: pendingSubtitleTrackId,
+            preferredSubtitleTrackId = if (current.subtitlesExplicitlyDisabled) -1 else
+                current.subtitleTracks.firstOrNull { it.isSelected && it.id >= 0 }?.id ?: pendingSubtitleTrackId,
             spuDelayUs = current.spuDelayUs,
             audioDelayUs = current.audioDelayUs,
             externalSubtitleUri = current.externalSubtitleUri,
@@ -210,6 +212,7 @@ class VlcPlayerEngine(
         aspectMode: AspectMode,
         playbackRate: Float,
         subtitleUris: List<Uri>,
+        selectFirstSubtitle: Boolean,
         preferredAudioTrackId: Int?,
         preferredSubtitleTrackId: Int?,
         spuDelayUs: Long,
@@ -218,6 +221,7 @@ class VlcPlayerEngine(
         httpUserAgent: String?,
         httpReferer: String?
     ) {
+        selectFirstExternalSubtitle = selectFirstSubtitle
         swFallbackAttemptedForCurrentOpen = false
         networkReconnectAttempts = 0
         lastReconnectPosMs = -1L
@@ -287,6 +291,8 @@ class VlcPlayerEngine(
                 isPlaying = false,
                 bufferingPct = 0f,
                 positionMs = initialPositionMs,
+                isSeekable = false,
+                durationMs = 0L,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
                 diagnostics = PlaybackDiagnostics(),
@@ -294,6 +300,7 @@ class VlcPlayerEngine(
                 aspectMode = aspectMode,
                 videoMeta = null,
                 audioTracks = emptyList(),
+                subtitlesExplicitlyDisabled = preferredSubtitleTrackId == -1,
                 subtitleTracks = emptyList(),
                 videoTracks = emptyList(),
                 spuDelayUs = spuDelayUs,
@@ -337,7 +344,7 @@ class VlcPlayerEngine(
         applyScaleType(aspectMode)
 
         subtitleUris.forEachIndexed { index, subUri ->
-            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, subUri, index == 0 && preferredSubtitleTrackId == null)
+            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, subUri, index == 0 && selectFirstExternalSubtitle && preferredSubtitleTrackId == null)
         }
         mediaPlayer.play()
     }
@@ -475,11 +482,14 @@ class VlcPlayerEngine(
     }
 
     override fun selectAudioTrack(trackId: Int) {
+        pendingAudioTrackId = null
         mediaPlayer.audioTrack = trackId
         refreshTracks()
     }
 
     override fun selectSubtitleTrack(trackId: Int) {
+        pendingSubtitleTrackId = null
+        _state.update { it.copy(subtitlesExplicitlyDisabled = trackId == -1) }
         mediaPlayer.spuTrack = trackId
         refreshTracks()
     }
@@ -490,6 +500,10 @@ class VlcPlayerEngine(
     }
 
     override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) {
+        if (select) {
+            pendingSubtitleTrackId = null
+            _state.update { it.copy(subtitlesExplicitlyDisabled = false) }
+        }
         pendingSubtitleUris = listOf(uri)
         mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, uri, select)
         _state.update { it.copy(externalSubtitleUri = sourceUri ?: uri) }
@@ -551,6 +565,16 @@ class VlcPlayerEngine(
     }
 
     private fun refreshTracks() {
+        pendingAudioTrackId?.let { id ->
+            if (mediaPlayer.audioTracks?.any { it.id == id } == true && mediaPlayer.setAudioTrack(id)) {
+                pendingAudioTrackId = null
+            }
+        }
+        pendingSubtitleTrackId?.let { id ->
+            if (mediaPlayer.spuTracks?.any { it.id == id } == true && mediaPlayer.setSpuTrack(id)) {
+                pendingSubtitleTrackId = null
+            }
+        }
         val selectedAudio = mediaPlayer.audioTrack
         val selectedSpu = mediaPlayer.spuTrack
         val selectedVideo = mediaPlayer.videoTrack
@@ -678,18 +702,6 @@ class VlcPlayerEngine(
                     pendingSeekMs = 0L
                     mediaPlayer.setTime(target, false)
                 }
-                pendingAudioTrackId?.let { desiredAudio ->
-                    pendingAudioTrackId = null
-                    if (mediaPlayer.audioTracks?.any { it.id == desiredAudio } == true) {
-                        mediaPlayer.audioTrack = desiredAudio
-                    }
-                }
-                pendingSubtitleTrackId?.let { desiredSub ->
-                    pendingSubtitleTrackId = null
-                    if (mediaPlayer.spuTracks?.any { it.id == desiredSub } == true) {
-                        mediaPlayer.spuTrack = desiredSub
-                    }
-                }
                 if (pendingSpuDelayUs != 0L) {
                     mediaPlayer.setSpuDelay(pendingSpuDelayUs)
                 }
@@ -701,6 +713,7 @@ class VlcPlayerEngine(
                         isPlaying = true,
                         bufferingPct = 100f,
                         durationMs = length,
+                        isSeekable = mediaPlayer.isSeekable,
                         ended = false
                     )
                 }
@@ -762,6 +775,9 @@ class VlcPlayerEngine(
                     lastReconnectPosMs = -1L
                 }
                 _state.update { it.copy(positionMs = pos) }
+            }
+            MediaPlayer.Event.SeekableChanged -> {
+                _state.update { it.copy(isSeekable = mediaPlayer.isSeekable) }
             }
             MediaPlayer.Event.LengthChanged -> {
                 _state.update { it.copy(durationMs = event.lengthChanged.coerceAtLeast(0L)) }

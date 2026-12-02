@@ -171,6 +171,9 @@ private data class ResumePrompt(
     val savedState: MediaStateEntity
 )
 
+// Older history uses -1 for both unknown and unselected tracks.
+private const val SUBTITLES_DISABLED = -2
+
 class PlayerActivity : ComponentActivity() {
 
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -209,13 +212,13 @@ class PlayerActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as? PlaybackService.LocalBinder ?: return
             serviceBinder = binder
-            val engine = binder.consumePendingConfigIfAny()
+            val engine = binder.getEngine()
             serviceBound = true
             engineFlow.value = engine
             attachedLayout?.let { engine.attachVideoLayout(it) }
             pendingRequest?.let { req ->
                 pendingRequest = null
-                prepareAndOpen(engine, req)
+                prepareAndOpen(req)
             }
         }
 
@@ -261,8 +264,6 @@ class PlayerActivity : ComponentActivity() {
             settingsRepository.settings.collect { loaded ->
                 currentSettings = loaded
                 applyWindowSettings(loaded)
-                val keystorePath = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
-                serviceBinder?.applySettingsConfig(loaded.toVlcEngineConfig(keystorePath))
             }
         }
         val audioManager = getSystemService(AudioManager::class.java)
@@ -450,7 +451,8 @@ class PlayerActivity : ComponentActivity() {
                                     context = this@PlayerActivity,
                                     sourceUri = subUri,
                                     preferredSmiClass = currentSettings.preferredSmiClass,
-                                    fallbackCharset = currentSettings.fallbackEncoding
+                                    fallbackCharset = currentSettings.fallbackEncoding,
+                                    appearance = currentSettings
                                 )
                             } ?: return@launch
                             uiPreparedSubtitles = listOf(prepared)
@@ -472,7 +474,8 @@ class PlayerActivity : ComponentActivity() {
                                     context = this@PlayerActivity,
                                     sourceUri = targetSource,
                                     preferredSmiClass = className,
-                                    fallbackCharset = currentSettings.fallbackEncoding
+                                    fallbackCharset = currentSettings.fallbackEncoding,
+                                    appearance = currentSettings
                                 )
                             } ?: return@launch
                             uiPreparedSubtitles = listOf(prepared)
@@ -491,9 +494,7 @@ class PlayerActivity : ComponentActivity() {
                     onResumeChoice = { resume ->
                         val prompt = uiResumePrompt ?: return@PlayerGestureScreen
                         uiResumePrompt = null
-                        val currentEngine = engineFlow.value ?: return@PlayerGestureScreen
                         openWithSavedState(
-                            engine = currentEngine,
                             request = prompt.request,
                             saved = prompt.savedState,
                             startPositionMs = if (resume) prompt.savedState.positionMs else 0L
@@ -516,7 +517,7 @@ class PlayerActivity : ComponentActivity() {
         val engine = engineFlow.value
         if (engine != null) {
             persistCurrentState(engine.state.value)
-            prepareAndOpen(engine, req)
+            prepareAndOpen(req)
         } else {
             pendingRequest = req
         }
@@ -603,7 +604,7 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun prepareAndOpen(engine: PlayerEngine, request: PlayRequest) {
+    private fun prepareAndOpen(request: PlayRequest) {
         currentRequest = request
         uiAbStartMs = null
         uiAbEndMs = null
@@ -622,13 +623,6 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            val activeEngine = serviceBinder?.consumePendingConfigIfAny()?.also { switched ->
-                if (switched !== engine) {
-                    engineFlow.value = switched
-                    attachedLayout?.let { switched.attachVideoLayout(it) }
-                }
-            } ?: engine
-
             val saved = if (loadedSettings.rememberPerFileState) repository.getState(request.uri) else null
             val hasResumePoint = !fromStart && request.startPositionMs == 0L && MediaStateRepository.shouldPromptResume(saved)
 
@@ -639,7 +633,6 @@ class PlayerActivity : ComponentActivity() {
                     }
                     ResumeMode.ALWAYS -> {
                         openWithSavedState(
-                            engine = activeEngine,
                             request = request,
                             saved = saved,
                             settings = loadedSettings,
@@ -648,7 +641,6 @@ class PlayerActivity : ComponentActivity() {
                     }
                     ResumeMode.NEVER -> {
                         openWithSavedState(
-                            engine = activeEngine,
                             request = request,
                             saved = saved,
                             settings = loadedSettings,
@@ -658,7 +650,6 @@ class PlayerActivity : ComponentActivity() {
                 }
             } else {
                 openWithSavedState(
-                    engine = activeEngine,
                     request = request,
                     saved = saved,
                     settings = loadedSettings,
@@ -669,7 +660,6 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun openWithSavedState(
-        engine: PlayerEngine,
         request: PlayRequest,
         saved: MediaStateEntity?,
         settings: AppSettings = currentSettings,
@@ -685,14 +675,13 @@ class PlayerActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             val prepared = withContext(Dispatchers.IO) {
-                val rawCandidates = linkedSetOf<Uri>()
+                val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
                 saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
                     runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
                 }
-                rawCandidates.addAll(request.subtitleUris)
                 if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
                     UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
-                        SubtitleResolver.findMatchingSubtitles(localFile)
+                        SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
                             .take(3)
                             .forEach { rawCandidates.add(Uri.fromFile(it)) }
                     }
@@ -702,13 +691,26 @@ class PlayerActivity : ComponentActivity() {
                         context = this@PlayerActivity,
                         sourceUri = candidate,
                         preferredSmiClass = settings.preferredSmiClass,
-                        fallbackCharset = settings.fallbackEncoding
+                        fallbackCharset = settings.fallbackEncoding,
+                        appearance = settings
                     )
                 }
             }
 
+            if (currentRequest != request || isFinishing) return@launch
+            val binder = serviceBinder ?: return@launch
+            val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
+            val activeEngine = binder.engineForNextMedia(settings.toVlcEngineConfig(keystore, filesDir))
+            if (engineFlow.value !== activeEngine) {
+                engineFlow.value = activeEngine
+                attachedLayout?.let { activeEngine.attachVideoLayout(it) }
+            }
             uiPreparedSubtitles = prepared
-            engine.open(
+            val firstSource = prepared.firstOrNull()?.sourceUri
+            val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
+                firstSource.toString() != saved?.externalSubUri
+            val savedSubtitleId = saved?.subtitleTrackId?.takeUnless { newRequestedSubtitle }
+            activeEngine.open(
                 uri = request.uri,
                 title = title,
                 startPositionMs = startPositionMs,
@@ -716,11 +718,18 @@ class PlayerActivity : ComponentActivity() {
                 aspectMode = aspectMode,
                 playbackRate = rate,
                 subtitleUris = prepared.map { it.playbackUri },
+                selectFirstSubtitle = settings.subtitleLanguage.isBlank() || request.subtitleUris.isNotEmpty() ||
+                    saved?.externalSubUri != null || prepared.firstOrNull()?.let {
+                        SubtitleResolver.matchesLanguage(it.displayName, settings.subtitleLanguage)
+                    } == true,
                 preferredAudioTrackId = saved?.audioTrackId?.takeIf { it >= 0 },
-                preferredSubtitleTrackId = saved?.subtitleTrackId?.takeIf { it >= 0 },
+                preferredSubtitleTrackId = when (savedSubtitleId) {
+                    SUBTITLES_DISABLED -> -1
+                    else -> savedSubtitleId?.takeIf { it >= 0 }
+                },
                 spuDelayUs = saved?.spuDelayUs ?: 0L,
                 audioDelayUs = saved?.audioDelayUs ?: 0L,
-                externalSubtitleUri = prepared.firstOrNull()?.sourceUri,
+                externalSubtitleUri = firstSource,
                 httpUserAgent = request.httpUserAgent,
                 httpReferer = request.httpReferer
             )
@@ -744,12 +753,10 @@ class PlayerActivity : ComponentActivity() {
         currentRequest = nextReq
         uiAbStartMs = null
         uiAbEndMs = null
-        openWithSavedState(
-            engine = engine,
-            request = nextReq,
-            saved = null,
-            startPositionMs = 0L
-        )
+        lifecycleScope.launch {
+            val saved = if (currentSettings.rememberPerFileState) repository.getState(item.uri) else null
+            if (currentRequest == nextReq) openWithSavedState(nextReq, saved, startPositionMs = 0L)
+        }
     }
 
     private fun finishWithOptionalResult(endBy: String) {
@@ -886,7 +893,7 @@ class PlayerActivity : ComponentActivity() {
     private fun persistCurrentState(state: PlayerState) {
         val uri = state.uri ?: return
         val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }?.id ?: -1
-        val selectedSub = state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
+        val selectedSub = if (state.subtitlesExplicitlyDisabled) SUBTITLES_DISABLED else state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
         saveScope.launch {
             repository.saveProgress(
                 uri = uri,
@@ -1030,6 +1037,8 @@ private fun PlayerGestureScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSpuDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
+    val canJump = state.isSeekable && state.durationMs > 0
     var showToolsDialog by remember { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
 
@@ -1235,7 +1244,7 @@ private fun PlayerGestureScreen(
     }
 
     val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
-        showInfoDialog || showToolsDialog || showPipPrompt ||
+        showInfoDialog || showTimeDialog || showToolsDialog || showPipPrompt ||
         resumePrompt != null || activeDialog != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
@@ -1246,6 +1255,7 @@ private fun PlayerGestureScreen(
             showAudioDialog = false
             showSpuDialog = false
             showInfoDialog = false
+            showTimeDialog = false
             showToolsDialog = false
         }
     }
@@ -1481,6 +1491,8 @@ private fun PlayerGestureScreen(
                         abStartMs = abStartMs,
                         abEndMs = abEndMs,
                         sleepTimerRemainingSec = sleepTimerRemainingSec,
+                        canJump = canJump,
+                        onJump = { showTimeDialog = true },
                         onToggleRemainingTime = {
                             overlayInteractionTick++
                             showRemainingTime = !showRemainingTime
@@ -1633,6 +1645,8 @@ private fun PlayerGestureScreen(
                     abStartMs = abStartMs,
                     abEndMs = abEndMs,
                     sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    canJump = canJump,
+                    onJump = { showTimeDialog = true },
                     onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
                     onScrubStart = {},
                     onScrubMove = { _, _, _ -> },
@@ -1751,6 +1765,33 @@ private fun PlayerGestureScreen(
             onSelectSmiClass = onSelectSmiClass,
             onAdjustDelayUs = onAdjustSubtitleDelayUs,
             onDismiss = { showSpuDialog = false }
+        )
+    }
+
+    LaunchedEffect(canJump) { if (!canJump) showTimeDialog = false }
+    if (showTimeDialog && canJump) {
+        var input by remember { mutableStateOf("") }
+        val targetMs = parsePlaybackTime(input, state.durationMs)
+        AlertDialog(
+            onDismissRequest = { showTimeDialog = false },
+            title = { Text(stringResource(R.string.jump_time)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.jump_time_format)) },
+                    isError = input.isNotEmpty() && targetMs == null,
+                    supportingText = { if (input.isNotEmpty() && targetMs == null) Text(stringResource(R.string.jump_time_invalid)) }
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = targetMs != null, onClick = {
+                    targetMs?.let { onSeekCommit(it, false) }
+                    showTimeDialog = false
+                }) { Text(stringResource(R.string.jump_time_apply)) }
+            },
+            dismissButton = { TextButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
         )
     }
 
@@ -2214,6 +2255,8 @@ private fun BottomSeekBarContainer(
     abStartMs: Long?,
     abEndMs: Long?,
     sleepTimerRemainingSec: Int?,
+    canJump: Boolean,
+    onJump: () -> Unit,
     onToggleRemainingTime: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
@@ -2252,7 +2295,14 @@ private fun BottomSeekBarContainer(
                     formatDuration(durationMs)
                 }
                 Text(
-                    text = "${formatDuration(displayPosMs)} / $rightTimeText",
+                    text = formatDuration(displayPosMs),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable(enabled = canJump, onClickLabel = stringResource(R.string.jump_time), onClick = onJump)
+                )
+                Text(
+                    text = "/ $rightTimeText",
                     color = Color.White,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,

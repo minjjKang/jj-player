@@ -42,6 +42,10 @@ class VlcOptionsBuilderTest {
                 videoOutputMode = VideoOutputMode.OPENGL,
                 subtitleEncoding = "UTF-8",
                 subtitleRelFontSize = 14,
+                audioLanguage = "ko",
+                subtitleLanguage = "ja",
+                subtitleColor = 0xffff00,
+                subtitleFontDirectory = "/private/fonts",
                 subtitleBold = true,
                 subtitleOutlineThickness = 6,
                 subtitleBackgroundOpacity = 128,
@@ -60,6 +64,10 @@ class VlcOptionsBuilderTest {
         assertTrue(opts.contains("--subsdec-encoding"))
         assertTrue(opts.contains("UTF-8"))
         assertTrue(opts.contains("--freetype-rel-fontsize=14"))
+        assertTrue(opts.contains("--audio-language=ko,any"))
+        assertTrue(opts.contains("--sub-language=ja"))
+        assertTrue(opts.contains("--freetype-color=16776960"))
+        assertTrue(opts.contains("--ssa-fontsdir=/private/fonts"))
         assertTrue(opts.contains("--freetype-bold"))
         assertTrue(opts.contains("--freetype-outline-thickness=6"))
         assertTrue(opts.contains("--freetype-background-opacity=128"))

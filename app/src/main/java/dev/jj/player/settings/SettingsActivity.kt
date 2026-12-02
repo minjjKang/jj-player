@@ -14,6 +14,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import dev.jj.player.subtitle.SubtitleFont
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -139,7 +142,10 @@ private enum class ActiveChoiceDialog {
     DOUBLE_TAP_SEC,
     LONG_PRESS_SPEED,
     SUB_ENCODING,
+    AUDIO_LANGUAGE,
+    SUB_LANGUAGE,
     SMI_CLASS,
+    SUB_COLOR,
     SUB_FONT_SIZE,
     SUB_OUTLINE,
     SUB_BG_OPACITY,
@@ -171,12 +177,32 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var choiceDialog by remember { mutableStateOf<ActiveChoiceDialog?>(null) }
+    val languageOptions = listOf("" to stringResource(R.string.media_default)) +
+        dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages.map { tag ->
+            tag to java.util.Locale.forLanguageTag(tag).displayLanguage
+        }
     var textDialog by remember { mutableStateOf<ActiveTextDialog?>(null) }
     var codecReportText by remember { mutableStateOf<String?>(null) }
     var crashLogText by remember { mutableStateOf<String?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
 
+    val colors = listOf(
+        0xffffff to stringResource(R.string.color_white),
+        0xffff00 to stringResource(R.string.color_yellow),
+        0x80ffff to stringResource(R.string.color_cyan)
+    )
+    val fontFile = remember(settings.subtitleFontKey) { SubtitleFont.file(context.filesDir, settings.subtitleFontKey) }
+    val previewFont = remember(fontFile) {
+        fontFile?.let { android.graphics.Typeface.Builder(it).build() }?.let { FontFamily(it) }
+    }
+    val importFont = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val font = withContext(Dispatchers.IO) { runCatching { SubtitleFont.importFont(context, uri) }.getOrNull() }
+            if (font == null) Toast.makeText(context, R.string.subtitle_font_error, Toast.LENGTH_LONG).show()
+            else onUpdate { it.copy(subtitleFontKey = font.first, subtitleFontFamily = font.second) }
+        }
+    }
     val exportCrashLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -298,6 +324,11 @@ private fun SettingsScreen(
 
             HorizontalDivider()
             SectionHeader("오디오")
+            ClickableSettingRow(
+                title = stringResource(R.string.audio_language),
+                summary = languageOptions.firstOrNull { it.first == settings.audioLanguage }?.second ?: stringResource(R.string.media_default),
+                onClick = { choiceDialog = ActiveChoiceDialog.AUDIO_LANGUAGE }
+            )
             SwitchSettingRow(
                 title = "볼륨 부스트 허용",
                 summary = "시스템 최대 볼륨 초과 시 소프트웨어 증폭 사용",
@@ -377,6 +408,37 @@ private fun SettingsScreen(
 
             HorizontalDivider()
             SectionHeader("자막")
+            ClickableSettingRow(
+                title = stringResource(R.string.subtitle_color),
+                summary = colors.firstOrNull { it.first == settings.subtitleColor }?.second ?: "#%06X".format(settings.subtitleColor),
+                onClick = { choiceDialog = ActiveChoiceDialog.SUB_COLOR }
+            )
+            ClickableSettingRow(
+                title = stringResource(R.string.subtitle_font_import),
+                summary = if (fontFile != null) settings.subtitleFontFamily else stringResource(R.string.media_default),
+                onClick = { importFont.launch(arrayOf("*/*")) }
+            )
+            if (settings.subtitleFontKey.isNotEmpty()) {
+                TextButton(onClick = { onUpdate { it.copy(subtitleFontKey = "", subtitleFontFamily = "") } }) {
+                    Text(stringResource(R.string.subtitle_font_default))
+                }
+            }
+            Text(
+                text = stringResource(R.string.subtitle_sample),
+                fontFamily = previewFont,
+                color = Color(settings.subtitleColor or 0xff000000.toInt()),
+                modifier = Modifier.fillMaxWidth().background(Color.Black).padding(16.dp)
+            )
+            Text(
+                stringResource(R.string.subtitle_style_scope),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            ClickableSettingRow(
+                title = stringResource(R.string.subtitle_language),
+                summary = languageOptions.firstOrNull { it.first == settings.subtitleLanguage }?.second ?: stringResource(R.string.media_default),
+                onClick = { choiceDialog = ActiveChoiceDialog.SUB_LANGUAGE }
+            )
             SwitchSettingRow(
                 title = "같은 폴더 자막 자동 로드",
                 summary = "동일 폴더 및 Subs/ 하위 폴더 자막 자동 탐색",
@@ -633,11 +695,35 @@ private fun SettingsScreen(
             onDismiss = { choiceDialog = null }
         )
 
+        ActiveChoiceDialog.AUDIO_LANGUAGE -> SingleChoiceDialog(
+            title = stringResource(R.string.audio_language),
+            options = languageOptions,
+            selected = settings.audioLanguage,
+            onSelect = { value -> onUpdate { it.copy(audioLanguage = value) } },
+            onDismiss = { choiceDialog = null }
+        )
+
+        ActiveChoiceDialog.SUB_LANGUAGE -> SingleChoiceDialog(
+            title = stringResource(R.string.subtitle_language),
+            options = languageOptions,
+            selected = settings.subtitleLanguage,
+            onSelect = { value -> onUpdate { it.copy(subtitleLanguage = value) } },
+            onDismiss = { choiceDialog = null }
+        )
+
         ActiveChoiceDialog.SMI_CLASS -> SingleChoiceDialog(
             title = "기본 SMI 언어 클래스",
             options = listOf("KRCC" to "KRCC (한국어)", "ENCC" to "ENCC (영어)", "JPCC" to "JPCC (일본어)"),
             selected = settings.preferredSmiClass,
             onSelect = { v -> onUpdate { it.copy(preferredSmiClass = v) } },
+            onDismiss = { choiceDialog = null }
+        )
+
+        ActiveChoiceDialog.SUB_COLOR -> SingleChoiceDialog(
+            title = stringResource(R.string.subtitle_color),
+            options = colors.map { it.first.toString() to it.second },
+            selected = settings.subtitleColor.toString(),
+            onSelect = { value -> onUpdate { it.copy(subtitleColor = value.toInt()) } },
             onDismiss = { choiceDialog = null }
         )
 

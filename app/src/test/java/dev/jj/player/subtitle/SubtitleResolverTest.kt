@@ -18,6 +18,7 @@ class SubtitleResolverTest {
             val assKo = File(subsDir, "Movie.Ep01.ko.ass").apply { createNewFile() }
             File(dir, "OtherMovie.srt").apply { createNewFile() }
 
+            assertEquals(srtEn, SubtitleResolver.findMatchingSubtitles(video, "en").first())
             val found = SubtitleResolver.findMatchingSubtitles(video)
             assertEquals(listOf(smiExact, assKo, srtEn), found)
         } finally {
