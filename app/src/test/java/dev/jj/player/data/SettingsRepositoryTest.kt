@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -46,7 +47,6 @@ class SettingsRepositoryTest {
                 defaultDecoderMode = DecoderMode.HW_PLUS.name,
                 deblockingLevel = 99,
                 maxBoostPercent = 250,
-                seekRangeSeconds = 5,
                 seekPreviewMode = SeekPreviewMode.REAL_TIME,
                 doubleTapSeekSeconds = 15,
                 videoOutputMode = VideoOutputMode.OPENGL.name,
@@ -59,13 +59,11 @@ class SettingsRepositoryTest {
         assertEquals(DecoderMode.HW_PLUS.name, current.defaultDecoderMode)
         assertEquals(4, current.deblockingLevel)
         assertEquals(200, current.maxBoostPercent)
-        assertEquals(30, current.seekRangeSeconds)
         assertEquals(SeekPreviewMode.REAL_TIME, current.seekPreviewMode)
         assertEquals(15, current.doubleTapSeekSeconds)
         assertEquals(ResumeMode.ALWAYS, current.resumeMode)
 
         val gestureCfg = current.toGestureConfig()
-        assertEquals(30_000L, gestureCfg.seekRangeMs)
         assertEquals(15_000L, gestureCfg.doubleTapSeekMs)
         assertEquals(2.0f, gestureCfg.maxBoostLevel, 0.001f)
 
@@ -84,7 +82,7 @@ class SettingsRepositoryTest {
         )
         assertTrue(legacyImport.isSuccess)
         assertEquals(AspectMode.FIT.name, repo.current().defaultAspectMode)
-        assertEquals(180, repo.current().seekRangeSeconds)
+        assertFalse(repo.exportJson().contains("seekRangeSeconds"))
         assertEquals(SeekPreviewMode.THUMBNAIL, repo.current().seekPreviewMode)
         assertEquals("LegacyUA", repo.current().userAgent)
         assertEquals(false, repo.current().pipPromptAnswered)
@@ -98,9 +96,9 @@ class SettingsRepositoryTest {
 
     @Test
     fun `rejects invalid JSON without overwriting existing settings`() = runBlocking {
-        repo.update { it.copy(seekRangeSeconds = 240) }
+        repo.update { it.copy(doubleTapSeekSeconds = 20) }
         val res = repo.importJson("{ not valid json")
         assertTrue(res.isFailure)
-        assertEquals(240, repo.current().seekRangeSeconds)
+        assertEquals(20, repo.current().doubleTapSeekSeconds)
     }
 }

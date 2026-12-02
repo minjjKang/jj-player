@@ -44,12 +44,10 @@ class GestureController(
     private var lastY = 0f
     private var isSecondTapCandidate = false
 
-    private var anchorTimeMs = 0L
-    private var anchorX = 0f
+    private var seekBarWidthPx = 1f
     private var startSeekTimeMs = 0L
     private var seekDurationMs = 0L
     private var currentSeekTargetMs = 0L
-    private var currentPrecision = PrecisionLevel.NORMAL
     private var hitBoundary = false
     private var toggledOverlayOnFirstTap = false
 
@@ -70,7 +68,7 @@ class GestureController(
         this.density = density.coerceAtLeast(0.5f)
     }
 
-    fun onDown(x: Float, y: Float, snapshot: PlaybackSnapshot) {
+    fun onDown(x: Float, y: Float, snapshot: PlaybackSnapshot, seekBarWidthPx: Float = viewWidth) {
         if (!isInAllowedBounds(x, y)) {
             if (isLocked) {
                 callback.onLockedTap()
@@ -89,8 +87,7 @@ class GestureController(
         downX = x
         downY = y
         lastY = y
-        seekDurationMs = snapshot.durationMs
-        startSeekTimeMs = snapshot.positionMs
+        this.seekBarWidthPx = seekBarWidthPx.coerceAtLeast(1f)
         savedRateBeforeLongPress = snapshot.playbackRate
         currentZoom = snapshot.zoomScale
         currentPanX = snapshot.panX
@@ -115,11 +112,8 @@ class GestureController(
 
                 if (absDx >= absDy * config.directionBias && config.enableSwipeSeek && snapshot.durationMs > 0L) {
                     state = State.SEEKING
-                    anchorTimeMs = snapshot.positionMs
                     startSeekTimeMs = snapshot.positionMs
-                    anchorX = downX
                     seekDurationMs = snapshot.durationMs
-                    currentPrecision = PrecisionLevel.NORMAL
                     hitBoundary = false
                     callback.onSeekStart()
                     updateSeek(x)
@@ -305,11 +299,8 @@ class GestureController(
     }
 
     private fun updateSeek(x: Float) {
-        val fraction = (x - anchorX) / viewWidth
-        val durationBasedRangeMs = (seekDurationMs / 4).coerceAtLeast(1L)
-        val fullWidthSeekMs = minOf(durationBasedRangeMs, config.seekRangeMs)
-        val deltaFromAnchor = (fraction * fullWidthSeekMs).toLong()
-        val rawTarget = anchorTimeMs + deltaFromAnchor
+        val deltaMs = seekDeltaMs(x - downX, seekBarWidthPx, seekDurationMs, PrecisionLevel.NORMAL)
+        val rawTarget = startSeekTimeMs + deltaMs
         val clamped = rawTarget.coerceIn(0L, seekDurationMs.coerceAtLeast(0L))
 
         val atBoundary = (rawTarget <= 0L || rawTarget >= seekDurationMs) && seekDurationMs > 0L

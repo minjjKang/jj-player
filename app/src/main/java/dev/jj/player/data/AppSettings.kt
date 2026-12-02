@@ -55,7 +55,6 @@ data class AppSettings(
     val enableLongPressSpeed: Boolean = true,
     val enablePinchZoom: Boolean = true,
     val enableHaptics: Boolean = true,
-    val seekRangeSeconds: Int = 120, // 30..600
     val asymmetricSeekPrecision: Boolean = false,
     val doubleTapSeekSeconds: Int = 10, // 5..60
     val longPressSpeed: Float = 2.0f, // 1.25..3.0
@@ -97,7 +96,6 @@ data class AppSettings(
         dav1dThreads = dav1dThreads.takeIf { it in 0..16 } ?: 0,
         videoOutputMode = VideoOutputMode.fromNameOrDefault(videoOutputMode).name,
         maxBoostPercent = maxBoostPercent.coerceIn(100, 200),
-        seekRangeSeconds = seekRangeSeconds.coerceIn(30, 600),
         doubleTapSeekSeconds = doubleTapSeekSeconds.coerceIn(5, 60),
         longPressSpeed = longPressSpeed.coerceIn(1.25f, 3.0f),
         fallbackEncoding = fallbackEncoding.ifBlank { "MS949" },
@@ -126,7 +124,6 @@ data class AppSettings(
             enableHaptics = clean.enableHaptics,
             enableVolumeBoost = clean.enableVolumeBoost,
             maxBoostLevel = clean.maxBoostPercent / 100f,
-            seekRangeMs = clean.seekRangeSeconds * 1000L,
             asymmetricPrecision = clean.asymmetricSeekPrecision,
             doubleTapSeekMs = clean.doubleTapSeekSeconds * 1000L,
             longPressSpeed = clean.longPressSpeed

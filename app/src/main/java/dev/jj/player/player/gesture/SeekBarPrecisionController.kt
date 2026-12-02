@@ -2,6 +2,13 @@ package dev.jj.player.player.gesture
 
 private const val PRECISION_HYSTERESIS_DP = 12f
 
+internal fun seekDeltaMs(
+    deltaPx: Float,
+    barWidthPx: Float,
+    durationMs: Long,
+    precision: PrecisionLevel
+): Long = (deltaPx / barWidthPx * durationMs * precision.multiplier).toLong()
+
 data class SeekBarDragUpdate(
     val targetMs: Long,
     val precision: PrecisionLevel,
@@ -62,8 +69,7 @@ class SeekBarPrecisionController(
             anchorX = x
             currentPrecision = nextPrecision
         }
-        val fraction = (x - anchorX) / barWidthPx
-        val deltaMs = (fraction * durationMs * currentPrecision.multiplier).toLong()
+        val deltaMs = seekDeltaMs(x - anchorX, barWidthPx, durationMs, currentPrecision)
         val nextTarget = (anchorTimeMs + deltaMs).coerceIn(0L, durationMs)
         currentTargetMs = nextTarget
         return SeekBarDragUpdate(

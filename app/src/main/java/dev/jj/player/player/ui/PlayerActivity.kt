@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1072,6 +1073,9 @@ private fun PlayerGestureScreen(
     val latestOnSeekCommit by rememberUpdatedState(onSeekCommit)
 
     val activeSeekHud = hudState as? GestureHudState.Seek
+    val showControls = overlayVisible && !isLocked && !inPipMode
+    val showSeekBar = !isLocked && !inPipMode && (overlayVisible || activeSeekHud != null)
+    var seekBarWidthPx by remember { mutableIntStateOf(1) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
@@ -1338,7 +1342,8 @@ private fun PlayerGestureScreen(
                         gestureController.onDown(
                             x = firstDown.position.x,
                             y = firstDown.position.y,
-                            snapshot = currentSnapshot()
+                            snapshot = currentSnapshot(),
+                            seekBarWidthPx = seekBarWidthPx.toFloat()
                         )
 
                         longPressJob = scope.launch {
@@ -1406,15 +1411,14 @@ private fun PlayerGestureScreen(
                 }
         )
 
-        if (overlayVisible && !isLocked && !inPipMode) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .safeDrawingPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                if (showControls) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1479,54 +1483,60 @@ private fun PlayerGestureScreen(
                             )
                         }
                     }
+                }
+                Spacer(Modifier.weight(1f))
 
-                    BottomSeekBarContainer(
-                        displayPosMs = displayPosMs,
-                        durationMs = state.durationMs,
-                        isPlaying = state.isPlaying,
-                        bufferingPct = state.bufferingPct,
-                        showRemainingTime = showRemainingTime,
-                        isScrubbing = isScrubbing,
-                        activeSeekHud = activeSeekHud,
-                        abStartMs = abStartMs,
-                        abEndMs = abEndMs,
-                        sleepTimerRemainingSec = sleepTimerRemainingSec,
-                        canJump = canJump,
-                        onJump = { showTimeDialog = true },
-                        onToggleRemainingTime = {
-                            overlayInteractionTick++
-                            showRemainingTime = !showRemainingTime
-                        },
-                        onScrubStart = { startTarget ->
-                            overlayInteractionTick++
-                            isScrubbing = true
-                            scrubPositionMs = startTarget
-                            scrubPrecision = PrecisionLevel.NORMAL
-                            startSeekPreview()
-                        },
-                        onScrubMove = { target, precision, precisionChanged ->
-                            overlayInteractionTick++
-                            scrubPositionMs = target
-                            scrubPrecision = precision
-                            if (precisionChanged) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
-                            updateSeekPreview(target, precision)
-                        },
-                        onScrubFinish = { finalTarget ->
-                            overlayInteractionTick++
-                            isScrubbing = false
-                            val allowKeyframe = scrubPrecision == PrecisionLevel.NORMAL
-                            scrubPrecision = PrecisionLevel.NORMAL
-                            finishSeekPreview(finalTarget, allowKeyframe)
-                        },
-                        onScrubCancel = {
-                            isScrubbing = false
-                            scrubPrecision = PrecisionLevel.NORMAL
-                            clearSeekPreview()
-                            seekScrubber.onCancel()
+                BottomSeekBarContainer(
+                    visible = showSeekBar,
+                    canScrub = showControls,
+                    onTrackWidthChanged = { seekBarWidthPx = it },
+                    displayPosMs = displayPosMs,
+                    durationMs = state.durationMs,
+                    isPlaying = state.isPlaying,
+                    bufferingPct = state.bufferingPct,
+                    showRemainingTime = showRemainingTime,
+                    isScrubbing = isScrubbing,
+                    activeSeekHud = activeSeekHud,
+                    abStartMs = abStartMs,
+                    abEndMs = abEndMs,
+                    sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    canJump = canJump,
+                    onJump = { showTimeDialog = true },
+                    onToggleRemainingTime = {
+                        overlayInteractionTick++
+                        showRemainingTime = !showRemainingTime
+                    },
+                    onScrubStart = { startTarget ->
+                        overlayInteractionTick++
+                        isScrubbing = true
+                        scrubPositionMs = startTarget
+                        scrubPrecision = PrecisionLevel.NORMAL
+                        startSeekPreview()
+                    },
+                    onScrubMove = { target, precision, precisionChanged ->
+                        overlayInteractionTick++
+                        scrubPositionMs = target
+                        scrubPrecision = precision
+                        if (precisionChanged) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
-                    ) {
+                        updateSeekPreview(target, precision)
+                    },
+                    onScrubFinish = { finalTarget ->
+                        overlayInteractionTick++
+                        isScrubbing = false
+                        val allowKeyframe = scrubPrecision == PrecisionLevel.NORMAL
+                        scrubPrecision = PrecisionLevel.NORMAL
+                        finishSeekPreview(finalTarget, allowKeyframe)
+                    },
+                    onScrubCancel = {
+                        isScrubbing = false
+                        scrubPrecision = PrecisionLevel.NORMAL
+                        clearSeekPreview()
+                        seekScrubber.onCancel()
+                    }
+                ) {
+                    if (showControls) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1563,7 +1573,9 @@ private fun PlayerGestureScreen(
                         }
                     }
                 }
+            }
 
+            if (showControls) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(36.dp),
@@ -1625,34 +1637,6 @@ private fun PlayerGestureScreen(
                         }
                     }
                 }
-            }
-        } else if (!isLocked && !inPipMode && activeSeekHud != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                BottomSeekBarContainer(
-                    displayPosMs = displayPosMs,
-                    durationMs = state.durationMs,
-                    isPlaying = state.isPlaying,
-                    bufferingPct = state.bufferingPct,
-                    showRemainingTime = showRemainingTime,
-                    isScrubbing = false,
-                    activeSeekHud = activeSeekHud,
-                    abStartMs = abStartMs,
-                    abEndMs = abEndMs,
-                    sleepTimerRemainingSec = sleepTimerRemainingSec,
-                    canJump = canJump,
-                    onJump = { showTimeDialog = true },
-                    onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
-                    onScrubStart = {},
-                    onScrubMove = { _, _, _ -> },
-                    onScrubFinish = {},
-                    onScrubCancel = {}
-                )
             }
         }
 
@@ -2245,6 +2229,9 @@ private fun VlcDialogOverlay(
 
 @Composable
 private fun BottomSeekBarContainer(
+    visible: Boolean,
+    canScrub: Boolean,
+    onTrackWidthChanged: (Int) -> Unit,
     displayPosMs: Long,
     durationMs: Long,
     isPlaying: Boolean,
@@ -2262,17 +2249,26 @@ private fun BottomSeekBarContainer(
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
     onScrubCancel: () -> Unit,
-    utilityContent: (@Composable () -> Unit)? = null
+    utilityContent: @Composable () -> Unit
 ) {
+    val background = if (visible) {
+        Modifier.background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+    } else {
+        Modifier
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .then(background)
+            .padding(horizontal = 12.dp, vertical = if (visible) 8.dp else 0.dp)
+            .onSizeChanged { onTrackWidthChanged(it.width) }
     ) {
+        if (!visible) return@Column
+
         PrecisionSeekBar(
             positionMs = displayPosMs,
             durationMs = durationMs,
+            canScrub = canScrub,
             isScrubbing = isScrubbing,
             onScrubStart = onScrubStart,
             onScrubMove = onScrubMove,
@@ -2353,9 +2349,7 @@ private fun BottomSeekBarContainer(
             }
         }
 
-        if (utilityContent != null) {
-            utilityContent()
-        }
+        utilityContent()
     }
 }
 
@@ -2363,6 +2357,7 @@ private fun BottomSeekBarContainer(
 private fun PrecisionSeekBar(
     positionMs: Long,
     durationMs: Long,
+    canScrub: Boolean,
     isScrubbing: Boolean,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
@@ -2371,7 +2366,6 @@ private fun PrecisionSeekBar(
 ) {
     val density = LocalDensity.current.density
     val barController = remember { SeekBarPrecisionController() }
-    var barWidthPx by remember { mutableFloatStateOf(1f) }
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestOnStart by rememberUpdatedState(onScrubStart)
     val latestOnMove by rememberUpdatedState(onScrubMove)
@@ -2390,8 +2384,8 @@ private fun PrecisionSeekBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
-            .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
+            .pointerInput(canScrub) {
+                if (!canScrub) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val curDuration = latestDurationMs
@@ -2399,7 +2393,7 @@ private fun PrecisionSeekBar(
                     val startTarget = barController.onDown(
                         x = down.position.x,
                         y = down.position.y,
-                        barWidthPx = barWidthPx,
+                        barWidthPx = size.width.toFloat(),
                         density = density,
                         durationMs = curDuration
                     )
