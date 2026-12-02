@@ -22,5 +22,6 @@ Run these commands from the repository root in PowerShell. The project uses JDK 
 
 ## Version Control
 
+- Start and complete work on `main` unless the user requests a different branch.
 - Follow [the Git workflow](docs/VERSION_CONTROL.md) for commits, pushes, and release tags.
 - At the end of a completed repository task, review and verify the changes, then commit and push the changes within that task's scope unless the user requests otherwise.
