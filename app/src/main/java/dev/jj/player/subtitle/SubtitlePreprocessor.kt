@@ -1,5 +1,6 @@
 package dev.jj.player.subtitle
 
+import dev.jj.player.data.AppSettings
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -25,7 +26,8 @@ object SubtitlePreprocessor {
         context: Context,
         sourceUri: Uri,
         preferredSmiClass: String? = null,
-        fallbackCharset: String = "MS949"
+        fallbackCharset: String = "MS949",
+        appearance: AppSettings = AppSettings()
     ): PreparedSubtitle? {
         val displayName = resolveDisplayName(context, sourceUri)
         val ext = displayName.substringAfterLast('.', "").lowercase()
@@ -46,11 +48,22 @@ object SubtitlePreprocessor {
         val cacheDir = File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
         pruneCache(cacheDir)
 
-        return if (ext == "smi" || ext == "sami" || looksLikeSami(decoded.text)) {
-            val parsed = SamiParser.parse(decoded.text, preferredClass = preferredSmiClass)
+        val family = appearance.subtitleFontFamily.takeIf {
+            SubtitleFont.validFamily(it) && SubtitleFont.file(context.filesDir, appearance.subtitleFontKey) != null
+        }
+        val customSrt = if (ext == "srt" && family != null) SrtCues.parse(decoded.text) else null
+        return if (customSrt != null || ext == "smi" || ext == "sami" || looksLikeSami(decoded.text)) {
+            val parsed = if (customSrt != null) SamiParseResult(emptyList(), "", customSrt)
+                else SamiParser.parse(decoded.text, preferredClass = preferredSmiClass)
             if (parsed.cues.isEmpty()) return null
-            val assText = AssWriter.write(parsed.cues, title = displayName)
-            val hash = sha256Short("${sourceUri}|${parsed.selectedClass}")
+            val assText = AssWriter.write(
+                parsed.cues, displayName, family ?: "Noto Sans KR", appearance.subtitleColor,
+                fontSize = if (customSrt != null) 720 / appearance.subtitleRelFontSize else 44,
+                bold = customSrt != null && appearance.subtitleBold,
+                outline = if (customSrt != null) appearance.subtitleOutlineThickness else 2,
+                backgroundOpacity = if (customSrt != null) appearance.subtitleBackgroundOpacity else 0
+            )
+            val hash = sha256Short("${sourceUri}|${parsed.selectedClass}|$assText")
             val outFile = File(cacheDir, "$hash.ass")
             outFile.writeText(assText, Charsets.UTF_8)
             PreparedSubtitle(

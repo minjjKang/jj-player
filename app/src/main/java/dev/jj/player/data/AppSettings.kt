@@ -66,6 +66,9 @@ data class AppSettings(
     val fallbackEncoding: String = "MS949",
     val preferredSmiClass: String = "KRCC",
     val subtitleRelFontSize: Int = 16, // 10..32 (smaller = larger in VLC freetype-rel-fontsize)
+    val subtitleColor: Int = 0xffffff,
+    val subtitleFontKey: String = "",
+    val subtitleFontFamily: String = "",
     val subtitleBold: Boolean = false,
     val subtitleOutlineThickness: Int = 4, // 0..8
     val subtitleBackgroundOpacity: Int = 0, // 0..255
@@ -99,6 +102,7 @@ data class AppSettings(
         longPressSpeed = longPressSpeed.coerceIn(1.25f, 3.0f),
         fallbackEncoding = fallbackEncoding.ifBlank { "MS949" },
         preferredSmiClass = preferredSmiClass.ifBlank { "KRCC" },
+        subtitleColor = subtitleColor.takeIf { it in 0..0xffffff } ?: 0xffffff,
         subtitleRelFontSize = subtitleRelFontSize.coerceIn(10, 32),
         subtitleOutlineThickness = subtitleOutlineThickness.coerceIn(0, 8),
         subtitleBackgroundOpacity = subtitleBackgroundOpacity.coerceIn(0, 255),
@@ -129,7 +133,7 @@ data class AppSettings(
         )
     }
 
-    fun toVlcEngineConfig(keystorePath: String?): VlcEngineConfig {
+    fun toVlcEngineConfig(keystorePath: String?, filesDir: java.io.File): VlcEngineConfig {
         val clean = sanitized()
         return VlcEngineConfig(
             networkCachingMs = clean.networkCachingMs,
@@ -142,6 +146,8 @@ data class AppSettings(
             frameSkip = clean.frameSkip,
             dav1dThreads = clean.dav1dThreads,
             videoOutputMode = VideoOutputMode.fromNameOrDefault(clean.videoOutputMode),
+            subtitleColor = clean.subtitleColor,
+            subtitleFontDirectory = dev.jj.player.subtitle.SubtitleFont.file(filesDir, clean.subtitleFontKey)?.parent,
             subtitleEncoding = clean.fallbackEncoding,
             subtitleRelFontSize = clean.subtitleRelFontSize,
             subtitleBold = clean.subtitleBold,

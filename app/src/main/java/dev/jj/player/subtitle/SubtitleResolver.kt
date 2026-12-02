@@ -52,15 +52,23 @@ object SubtitleResolver {
 
     fun findMatchingSubtitles(videoFile: File, language: String): List<File> {
         if (language !in dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages) return findMatchingSubtitles(videoFile)
-        val aliases = listOf(language, java.util.Locale.forLanguageTag(language).isO3Language) + when (language) {
+        return findMatchingSubtitles(videoFile, aliases(language), preferTagged = true)
+    }
+
+    fun matchesLanguage(displayName: String, language: String): Boolean {
+        if (language !in dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages) return false
+        val tags = displayName.substringBeforeLast('.').lowercase().split('.', '_', '-').drop(1)
+        return tags.any { it in aliases(language) }
+    }
+
+    private fun aliases(language: String): List<String> =
+        listOf(language, java.util.Locale.forLanguageTag(language).isO3Language) + when (language) {
             "ko" -> listOf("kr")
             "de" -> listOf("ger")
             "fr" -> listOf("fre")
             "zh" -> listOf("chi")
             else -> emptyList()
         }
-        return findMatchingSubtitles(videoFile, aliases, preferTagged = true)
-    }
 
     private fun extractMatchingLangTag(fileStem: String, videoStem: String, allowLooseInSubDir: Boolean): String? {
         if (fileStem.equals(videoStem, ignoreCase = true)) return ""

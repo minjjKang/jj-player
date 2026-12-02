@@ -49,6 +49,7 @@ class VlcPlayerEngine(
 
     private var pendingSeekMs = 0L
     private var mediaHasInitialStartTime = false
+    private var selectFirstExternalSubtitle = true
     private var pendingSubtitleUris: List<Uri> = emptyList()
     private var pendingAudioTrackId: Int? = null
     private var pendingSubtitleTrackId: Int? = null
@@ -211,6 +212,7 @@ class VlcPlayerEngine(
         aspectMode: AspectMode,
         playbackRate: Float,
         subtitleUris: List<Uri>,
+        selectFirstSubtitle: Boolean,
         preferredAudioTrackId: Int?,
         preferredSubtitleTrackId: Int?,
         spuDelayUs: Long,
@@ -219,6 +221,7 @@ class VlcPlayerEngine(
         httpUserAgent: String?,
         httpReferer: String?
     ) {
+        selectFirstExternalSubtitle = selectFirstSubtitle
         swFallbackAttemptedForCurrentOpen = false
         networkReconnectAttempts = 0
         lastReconnectPosMs = -1L
@@ -341,7 +344,7 @@ class VlcPlayerEngine(
         applyScaleType(aspectMode)
 
         subtitleUris.forEachIndexed { index, subUri ->
-            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, subUri, index == 0 && preferredSubtitleTrackId == null)
+            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, subUri, index == 0 && selectFirstExternalSubtitle && preferredSubtitleTrackId == null)
         }
         mediaPlayer.play()
     }

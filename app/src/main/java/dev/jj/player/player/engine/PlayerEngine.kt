@@ -21,6 +21,7 @@ interface PlayerEngine {
         aspectMode: AspectMode = AspectMode.FIT,
         playbackRate: Float = 1f,
         subtitleUris: List<Uri> = emptyList(),
+        selectFirstSubtitle: Boolean = true,
         preferredAudioTrackId: Int? = null,
         preferredSubtitleTrackId: Int? = null,
         spuDelayUs: Long = 0L,

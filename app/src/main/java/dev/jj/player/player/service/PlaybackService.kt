@@ -42,20 +42,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     inner class LocalBinder : Binder() {
         fun getEngine(): PlayerEngine = engine
 
-        fun applySettingsConfig(config: VlcEngineConfig) {
-            if (config == currentConfig) return
-            if (engine.state.value.uri == null) {
-                recreateEngine(config)
-            } else {
-                pendingConfig = config
-            }
-        }
-
-        fun consumePendingConfigIfAny(): PlayerEngine {
-            pendingConfig?.let { next ->
-                pendingConfig = null
-                recreateEngine(next)
-            }
+        fun engineForNextMedia(config: VlcEngineConfig): PlayerEngine {
+            if (config != currentConfig) recreateEngine(config)
             return engine
         }
     }
@@ -65,7 +53,6 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     private lateinit var engine: VlcPlayerEngine
     private lateinit var currentConfig: VlcEngineConfig
-    private var pendingConfig: VlcEngineConfig? = null
     private var observerJob: Job? = null
 
     private lateinit var audioManager: AudioManager
@@ -97,7 +84,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         super.onCreate()
         val keystorePath = File(getDir("keystore", Context.MODE_PRIVATE), "file").absolutePath
         val initialSettings = runBlocking { SettingsRepository.getInstance(this@PlaybackService).current() }
-        currentConfig = initialSettings.toVlcEngineConfig(keystorePath)
+        currentConfig = initialSettings.toVlcEngineConfig(keystorePath, filesDir)
         engine = VlcPlayerEngine(this, currentConfig)
 
         notificationManager = getSystemService(NotificationManager::class.java)

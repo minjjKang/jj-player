@@ -25,6 +25,8 @@ data class VlcEngineConfig(
     val videoOutputMode: VideoOutputMode = VideoOutputMode.AUTO,
     val subtitleEncoding: String = "MS949",
     val subtitleRelFontSize: Int = 16,
+    val subtitleColor: Int = 0xffffff,
+    val subtitleFontDirectory: String? = null,
     val subtitleBold: Boolean = false,
     val subtitleOutlineThickness: Int = 4,
     val subtitleBackgroundOpacity: Int = 0,
@@ -65,6 +67,8 @@ object VlcOptionsBuilder {
             options.add(config.subtitleEncoding)
         }
         options.add("--freetype-rel-fontsize=${config.subtitleRelFontSize.coerceIn(10, 32)}")
+        options.add("--freetype-color=${config.subtitleColor}")
+        config.subtitleFontDirectory?.let { options.add("--ssa-fontsdir=$it") }
         if (config.subtitleBold) {
             options.add("--freetype-bold")
         }
