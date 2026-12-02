@@ -227,7 +227,6 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -294,6 +293,15 @@ class PlayerActivity : ComponentActivity() {
             val engine = engineFlow.collectAsStateWithLifecycle().value
             val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
             val activeDialog = engine?.activeDialog?.collectAsStateWithLifecycle()?.value
+
+            val keepScreenOn = currentSettings.keepScreenOn && playerState.isPlaying
+            LaunchedEffect(keepScreenOn) {
+                if (keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
 
             LaunchedEffect(playerState.fallbackNotice) {
                 val notice = playerState.fallbackNotice ?: return@LaunchedEffect
@@ -860,11 +868,6 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun applyWindowSettings(settings: AppSettings) {
-        if (settings.keepScreenOn) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = if (settings.useCutoutArea) {

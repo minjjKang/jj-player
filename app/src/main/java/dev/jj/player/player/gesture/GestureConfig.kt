@@ -21,7 +21,7 @@ data class GestureConfig(
     val l1OffsetDp: Float = 48f,
     val l2OffsetDp: Float = 112f,
     val asymmetricPrecision: Boolean = false,
-    val verticalFullRangeRatio: Float = 0.60f,
+    val verticalFullRangeRatio: Float = 0.40f,
     val doubleTapTimeoutMs: Long = 200L,
     val doubleTapAccumulateMs: Long = 600L,
     val doubleTapSeekMs: Long = 10_000L,
