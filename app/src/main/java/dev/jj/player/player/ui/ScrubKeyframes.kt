@@ -1,28 +1,49 @@
 package dev.jj.player.player.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.DataReader
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.BundledExtractorsAdapter
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.DiscardingTrackOutput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
 import androidx.media3.extractor.ForwardingExtractorOutput
+import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackAwareSeekMap
+import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.text.SubtitleParser
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.IOException
 
-/** Shares the progressive MP4 preview's existing video sample index with the gesture thread. */
+/** Shares a media item's video sync-sample index between its preview and seek controls. */
 @OptIn(UnstableApi::class)
 internal class ScrubKeyframes(
     private val delegate: ExtractorsFactory = DefaultExtractorsFactory()
 ) : ExtractorsFactory by delegate {
-    @Volatile
-    private var index: SeekMap? = null
+    private data class Index(val map: TrackAwareSeekMap, val videoTracks: List<Int>)
 
-    fun nearestMs(positionMs: Long): Long? {
+    @Volatile
+    private var index: Index? = null
+
+    fun nearestMs(positionMs: Long, videoTrack: Int = 0): Long? {
+        val current = index ?: return null
+        val trackId = current.videoTracks.getOrNull(videoTrack) ?: return null
+        if (!current.map.isSeekable(trackId)) return null
         val timeUs = positionMs * 1_000L
-        val points = index?.getSeekPoints(timeUs) ?: return null
+        val points = current.map.getSeekPoints(timeUs, trackId)
         val before = points.first.timeUs
         val after = points.second.timeUs
         val nearest = if (timeUs - before <= after - timeUs) before else after
@@ -38,18 +59,100 @@ internal class ScrubKeyframes(
     private fun observe(extractors: Array<Extractor>): Array<Extractor> = extractors.apply {
         for (i in indices) {
             val extractor = this[i]
-            if (extractor is Mp4Extractor) {
+            if (extractor is Mp4Extractor || extractor is MatroskaExtractor) {
                 this[i] = object : ForwardingExtractor(extractor) {
                     override fun init(output: ExtractorOutput) {
                         super.init(object : ForwardingExtractorOutput(output) {
+                            private val videoTracks = mutableListOf<Int>()
+
+                            override fun track(id: Int, type: Int): TrackOutput {
+                                if (type == C.TRACK_TYPE_VIDEO && id !in videoTracks) videoTracks += id
+                                return super.track(id, type)
+                            }
+
                             override fun seekMap(seekMap: SeekMap) {
-                                index = seekMap.takeIf { it.isSeekable && !it.isEstimated }
+                                if (seekMap is TrackAwareSeekMap && !seekMap.isEstimated && videoTracks.isNotEmpty()) {
+                                    index = Index(seekMap, videoTracks.toList())
+                                }
                                 super.seekMap(seekMap)
                             }
                         })
                     }
                 }
             }
+        }
+    }
+
+    /** Reads container headers on the IO dispatcher when the preview has not supplied an index. */
+    suspend fun loadIfNeeded(context: Context, uri: Uri, userAgent: String?, referer: String?) {
+        val network = uri.scheme == "http" || uri.scheme == "https"
+        if (index != null || (!network && uri.scheme != "file" && uri.scheme != "content") ||
+            uri.lastPathSegment?.endsWith(".m3u8", ignoreCase = true) == true
+        ) return
+        val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
+        if (!referer.isNullOrBlank()) http.setDefaultRequestProperties(mapOf("Referer" to referer))
+        val source = DefaultDataSource.Factory(context, http).createDataSource()
+        val extractor = BundledExtractorsAdapter(ExtractorsFactory {
+            val subtitles = SubtitleParser.Factory.UNSUPPORTED
+            observe(arrayOf(Mp4Extractor(subtitles), MatroskaExtractor(subtitles)))
+        })
+        val discard = DiscardingTrackOutput()
+        var gotMap = false
+        val output = object : ExtractorOutput {
+            override fun track(id: Int, type: Int) = discard
+            override fun endTracks() = Unit
+            override fun seekMap(seekMap: SeekMap) {
+                gotMap = true
+            }
+        }
+        val jobContext = currentCoroutineContext()
+        var bytesLeft = 16 * 1024 * 1024
+        val reader = DataReader { buffer, offset, count ->
+            jobContext.ensureActive()
+            if (bytesLeft == 0) throw IOException("Seek index exceeds header read budget")
+            val read = source.read(buffer, offset, minOf(count, bytesLeft))
+            if (read > 0) bytesLeft -= read
+            read
+        }
+        val next = PositionHolder()
+        try {
+            while (index == null && !gotMap) {
+                jobContext.ensureActive()
+                val start = next.position
+                val spec = DataSpec.Builder().setUri(uri)
+                val requestRange = network && start > 0
+                if (requestRange) {
+                    // Avoid downloading the whole prefix on HTTP servers that ignore Range.
+                    spec.setHttpRequestHeaders(mapOf("Range" to "bytes=$start-"))
+                } else {
+                    spec.setPosition(start)
+                }
+                try {
+                    val length = source.open(spec.build())
+                    if (requestRange) {
+                        val range = source.responseHeaders.entries.firstOrNull {
+                            it.key.equals("Content-Range", ignoreCase = true)
+                        }?.value?.firstOrNull()
+                        if (range?.startsWith("bytes $start-", ignoreCase = true) != true) break
+                    }
+                    val end = if (length == C.LENGTH_UNSET.toLong()) length else start + length
+                    extractor.init(reader, uri, source.responseHeaders, start, end, output)
+                    var result = Extractor.RESULT_CONTINUE
+                    while (result == Extractor.RESULT_CONTINUE && index == null && !gotMap) {
+                        result = extractor.read(next)
+                    }
+                    if (result != Extractor.RESULT_SEEK) break
+                } finally {
+                    source.close()
+                }
+            }
+        } catch (_: IOException) {
+            // Streams without a readable video index keep continuous seeking.
+        } catch (_: RuntimeException) {
+            // Providers can revoke access and native extractors may reject malformed headers.
+            jobContext.ensureActive()
+        } finally {
+            extractor.release()
         }
     }
 }

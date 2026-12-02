@@ -35,14 +35,18 @@ import kotlin.math.roundToInt
 // Constructed by the Compose video layer with its media URI.
 @SuppressLint("ViewConstructor")
 @OptIn(UnstableApi::class)
-internal class ScrubVideoPreview(context: Context, private val uri: Uri, private val userAgent: String?) :
+internal class ScrubVideoPreview(
+    context: Context,
+    private val uri: Uri,
+    private val userAgent: String?,
+    private val keyframes: ScrubKeyframes
+) :
     FrameLayout(context) {
     private var rendered = false
     private val hlsPlaylist = isHttpPlaylist(uri)
     private val network = uri.scheme == "http" || uri.scheme == "https"
     val onDevice = UriResolver.isOnDeviceStorage(uri)
     private var player: ExoPlayer? = null
-    private var keyframes: ScrubKeyframes? = null
     private var texture: TextureView? = null
     private var videoSize = VideoSize.UNKNOWN
     private var failed = false
@@ -77,8 +81,6 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
 
     private val available get() = !failed && isAttachedToWindow && windowVisibility == VISIBLE
 
-    fun nearestKeyframeMs(positionMs: Long): Long? = keyframes?.nearestMs(positionMs)
-
     fun warm(positionMs: Long) {
         if (!available || player != null) return
         if (network && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) return
@@ -89,14 +91,14 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         if (!dragging && handoff == null) release()
     }
 
-    fun showFrame(positionMs: Long): Boolean {
+    fun showFrame(positionMs: Long, snapped: Boolean): Boolean {
         if (!available) return false
         cancelHandoff()
         val now = SystemClock.uptimeMillis()
         val elapsedMs = now - lastInputMs
         val stepMs = positionMs - lastPositionMs
         // Bound both the lead and the seek tolerance in finger travel time. A reversal starts exact.
-        val continuing = dragging && elapsedMs in 5..80 &&
+        val continuing = !snapped && dragging && elapsedMs in 5..80 &&
             ((stepMs > 0 && lastStepMs > 0) || (stepMs < 0 && lastStepMs < 0))
         val output = lastOutput
         if (!continuing) {
@@ -129,12 +131,14 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         dragging = true
         if (stopped) rendered = false
         if (rendered) alpha = 1f
-        val decoder = player ?: return open(positionMs, warm = false)
+        val decoder = player ?: return open(positionMs, warm = false, snapped = snapped)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val windowUs = toleranceMs / 100 * 100_000
         val predictedMs = (positionMs + leadMs).coerceIn(0, duration)
-        val syncMs = if (windowUs > 0) nearestKeyframeMs(predictedMs) else null
-        if (syncMs != null && abs(syncMs - predictedMs) <= windowUs / 1_000L) {
+        val syncMs = if (!snapped && windowUs > 0) keyframes.nearestMs(predictedMs) else null
+        if (snapped) {
+            seek(decoder, positionMs, 1_000L)
+        } else if (syncMs != null && abs(syncMs - predictedMs) <= windowUs / 1_000L) {
             // Several consecutive pointer positions often resolve to the same sample.
             seek(decoder, syncMs, 1_000L)
         } else {
@@ -157,7 +161,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         decoder.seekTo(positionMs)
     }
 
-    private fun open(positionMs: Long, warm: Boolean): Boolean {
+    private fun open(positionMs: Long, warm: Boolean, snapped: Boolean = false): Boolean {
         try {
             val output = TextureView(context)
             texture = output
@@ -168,9 +172,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
                 .setTargetBufferBytes(16 * 1024 * 1024)
                 .build()
             val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            val index = ScrubKeyframes()
-            keyframes = index
-            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), index)
+            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), keyframes)
             val decoder = ExoPlayer.Builder(context).setMediaSourceFactory(sources).setLoadControl(load).build()
             player = decoder
             decoder.volume = 0f
@@ -183,8 +185,12 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
                 .setMaxVideoSize(960, 540)
                 .build()
             decoder.setScrubbingModeEnabled(true)
-            decoder.setSeekParameters(if (warm) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
-            toleranceUs = if (warm) -1 else 0
+            toleranceUs = when {
+                warm -> Long.MAX_VALUE
+                snapped -> 1_000L
+                else -> 0L
+            }
+            decoder.setSeekParameters(SeekParameters(toleranceUs, toleranceUs))
             requestedMs = positionMs
             decoder.addListener(object : Player.Listener {
                 override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -280,7 +286,6 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         alpha = 0f
         val decoder = player
         player = null
-        keyframes = null
         rendered = false
         decoder?.release()
         texture?.let(::removeView)

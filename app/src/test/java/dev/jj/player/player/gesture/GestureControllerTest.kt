@@ -9,7 +9,7 @@ import kotlin.math.abs
 
 class GestureControllerTest {
 
-    private class RecordingCallback : GestureCallback {
+    private class RecordingCallback(val resolve: (Long) -> Long = { it }) : GestureCallback {
         var toggleOverlayCount = 0
         var revertOverlayToggleCount = 0
         var togglePlayPauseCount = 0
@@ -19,7 +19,7 @@ class GestureControllerTest {
         var lastPreviewPrecision: PrecisionLevel? = null
         var lastCommitMs = -1L
         var lastCancelMs = -1L
-        val doubleTapDeltas = mutableListOf<Long>()
+        val doubleTapTargets = mutableListOf<Long>()
         var lastBrightness = Float.NaN
         var lastVolume = Float.NaN
         var rateOverrideStarted: Float? = null
@@ -35,9 +35,10 @@ class GestureControllerTest {
         override fun onTogglePlayPause() { togglePlayPauseCount++ }
         override fun onLockedTap() { lockedTapCount++ }
         override fun onSeekStart() { seekStartCount++ }
-        override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) {
+        override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel): Long {
             lastPreviewMs = targetMs
             lastPreviewPrecision = precision
+            return resolve(targetMs)
         }
         override fun onSeekCommit(targetMs: Long) {
             lastCommitMs = targetMs
@@ -45,7 +46,7 @@ class GestureControllerTest {
         override fun onSeekCancel(startPositionMs: Long) {
             lastCancelMs = startPositionMs
         }
-        override fun onDoubleTapSeek(deltaMs: Long) { doubleTapDeltas += deltaMs }
+        override fun onDoubleTapSeek(targetMs: Long): Long = resolve(targetMs).also { doubleTapTargets += it }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
         override fun onVolumeChanged(level: Float) { lastVolume = level }
         override fun onRateOverrideStart(rate: Float) { rateOverrideStarted = rate }
@@ -184,7 +185,7 @@ class GestureControllerTest {
         ctrl.onDown(800f, 250f, snap)
         ctrl.onUp(800f, 250f)
         assertEquals(1, cb.revertOverlayToggleCount)
-        assertEquals(listOf(10_000L), cb.doubleTapDeltas)
+        assertEquals(listOf(310_000L), cb.doubleTapTargets)
     }
 
     @Test
@@ -255,7 +256,7 @@ class GestureControllerTest {
         ctrl.onDown(800f, 250f, snap)
         ctrl.onUp(800f, 250f)
 
-        assertEquals(listOf(10_000L, 10_000L), cb.doubleTapDeltas)
+        assertEquals(listOf(310_000L, 320_000L), cb.doubleTapTargets)
         val hud = cb.lastHud as GestureHudState.DoubleTapSeek
         assertEquals(20_000L, hud.accumulatedDeltaMs)
         ctrl.onDoubleTapChainTimeout()
@@ -267,6 +268,23 @@ class GestureControllerTest {
         ctrl.onDown(500f, 250f, snap)
         ctrl.onUp(500f, 250f)
         assertEquals(1, cb.togglePlayPauseCount)
+    }
+
+    @Test
+    fun `swipe HUD and chained double taps show snapped travel from the original position`() {
+        val cb = RecordingCallback { if (it < 315_000L) 300_000L else 330_000L }
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot()
+        ctrl.onDown(500f, 250f, snap)
+        ctrl.onMove(520f, 250f, snap)
+        assertEquals(GestureHudState.Seek(300_000L, 330_000L), cb.lastHud)
+        ctrl.onUp(520f, 250f)
+        repeat(3) {
+            ctrl.onDown(800f, 250f, snap)
+            ctrl.onUp(800f, 250f)
+        }
+        assertEquals(listOf(300_000L, 330_000L), cb.doubleTapTargets)
+        assertEquals(GestureHudState.DoubleTapSeek(DoubleTapZone.RIGHT, 30_000L), cb.lastHud)
     }
 
     @Test

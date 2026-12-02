@@ -60,6 +60,9 @@ class GestureController(
 
     private var lastDoubleTapZone: DoubleTapZone? = null
     private var accumulatedDoubleTapMs = 0L
+    private var doubleTapStartMs = 0L
+    private var doubleTapPositionMs = 0L
+    private var doubleTapDurationMs = 0L
 
     fun updateViewport(widthPx: Float, heightPx: Float, density: Float) {
         this.viewWidth = widthPx.coerceAtLeast(1f)
@@ -82,6 +85,8 @@ class GestureController(
         val continuingDoubleTap = state == State.TAP_CANDIDATE
         val continuingChain = state == State.DOUBLE_TAP_CHAIN
         isSecondTapCandidate = continuingDoubleTap || continuingChain
+        if (!continuingChain) doubleTapPositionMs = snapshot.positionMs
+        doubleTapDurationMs = snapshot.durationMs
 
         downX = x
         downY = y
@@ -284,16 +289,21 @@ class GestureController(
             return
         }
 
-        val delta = if (zone == DoubleTapZone.LEFT) -config.doubleTapSeekMs else config.doubleTapSeekMs
-        accumulatedDoubleTapMs = if (lastDoubleTapZone == zone) {
-            accumulatedDoubleTapMs + delta
-        } else {
-            delta
+        if (doubleTapDurationMs <= 0L) {
+            resetToIdle()
+            return
         }
+        val delta = if (zone == DoubleTapZone.LEFT) -config.doubleTapSeekMs else config.doubleTapSeekMs
+        if (lastDoubleTapZone != zone) {
+            doubleTapStartMs = doubleTapPositionMs
+            accumulatedDoubleTapMs = 0L
+        }
+        accumulatedDoubleTapMs += delta
         lastDoubleTapZone = zone
         state = State.DOUBLE_TAP_CHAIN
-        callback.onDoubleTapSeek(delta)
-        callback.onHudChanged(GestureHudState.DoubleTapSeek(zone, accumulatedDoubleTapMs))
+        val target = (doubleTapStartMs + accumulatedDoubleTapMs).coerceIn(0L, doubleTapDurationMs)
+        doubleTapPositionMs = callback.onDoubleTapSeek(target)
+        callback.onHudChanged(GestureHudState.DoubleTapSeek(zone, doubleTapPositionMs - doubleTapStartMs))
         triggerHaptic(HapticCue.STEP)
     }
 
@@ -309,8 +319,8 @@ class GestureController(
             triggerHaptic(HapticCue.BOUNDARY)
         }
         hitBoundary = atBoundary
-        callback.onSeekPreview(clamped, PrecisionLevel.NORMAL)
-        callback.onHudChanged(GestureHudState.Seek(startSeekTimeMs, clamped))
+        val target = callback.onSeekPreview(clamped, PrecisionLevel.NORMAL)
+        callback.onHudChanged(GestureHudState.Seek(startSeekTimeMs, target))
     }
 
     private fun updateBrightness(y: Float) {

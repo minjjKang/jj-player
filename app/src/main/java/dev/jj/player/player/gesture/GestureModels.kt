@@ -59,10 +59,10 @@ interface GestureCallback {
     fun onTogglePlayPause()
     fun onLockedTap()
     fun onSeekStart()
-    fun onSeekPreview(targetMs: Long, precision: PrecisionLevel)
+    fun onSeekPreview(targetMs: Long, precision: PrecisionLevel): Long
     fun onSeekCommit(targetMs: Long)
     fun onSeekCancel(startPositionMs: Long)
-    fun onDoubleTapSeek(deltaMs: Long)
+    fun onDoubleTapSeek(targetMs: Long): Long
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)
     fun onRateOverrideStart(rate: Float)

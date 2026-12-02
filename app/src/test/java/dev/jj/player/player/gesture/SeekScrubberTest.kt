@@ -9,96 +9,62 @@ import org.junit.Test
 
 class SeekScrubberTest {
     @Test
-    fun `keyframe playback requires a moving normal precision release`() = runBlocking {
-        val exact = mutableListOf<Long>()
-        val sync = mutableListOf<Long>()
-        var now = 0L
-        val scrubber = SeekScrubber(this, { true }, {}, exact::add, nowMs = { now }, seekSyncFrame = sync::add)
-        fun move(allowFast: Boolean = true, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
-            scrubber.onStart(isLocalMedia = false, allowFastRelease = allowFast)
-            scrubber.onUpdate(1_000)
-            now += 16
-            scrubber.onUpdate(2_000, precision)
-        }
-        move()
-        scrubber.onCommit(2_100)
-        move()
-        now += 100
-        scrubber.onCommit(2_200)
-        move(precision = PrecisionLevel.FINE)
-        scrubber.onCommit(2_300)
-        move(allowFast = false)
-        scrubber.onCommit(2_400)
-        move()
-        scrubber.onCommit(2_500, PrecisionLevel.ULTRA_FINE)
-        scrubber.onStart(isLocalMedia = false, allowFastRelease = true)
-        scrubber.onUpdate(4_000)
-        scrubber.onCommit(4_000)
-        assertEquals(listOf(2_100L), sync)
-        assertEquals(listOf(2_200L, 2_300L, 2_400L, 2_500L, 4_000L), exact)
-    }
-
-    @Test
-    fun `input timestamps preserve a quick release even when the UI thread runs late`() = runBlocking {
-        val exact = mutableListOf<Long>()
-        val sync = mutableListOf<Long>()
-        var playing = true
-        var eventTime = 0L
-        val scrubber = SeekScrubber(this, { playing }, {}, exact::add, nowMs = { 10_000L },
-            inputTimeMs = { eventTime }, seekSyncFrame = sync::add)
-        fun drag() {
-            scrubber.onStart(isLocalMedia = false, allowFastRelease = true)
-            scrubber.onUpdate(100L)
-            eventTime += 16
-            scrubber.onUpdate(2_000L)
-            eventTime += 16
-            scrubber.onUpdate(2_001L)
-        }
-        drag()
-        scrubber.onCommit(2_002L)
-        drag()
-        scrubber.onCommit(2_003L, atBoundary = true)
-        playing = false
-        drag()
-        scrubber.onCommit(2_004L)
-        assertEquals(listOf(2_002L), sync)
-        assertEquals(listOf(2_003L, 2_004L), exact)
-    }
-
-    @Test
-    fun `fast release reuses the prepared sync sample while a held release refines it`() = runBlocking {
+    fun `drag displays previews and commits the same keyframe even after a hold`() = runBlocking {
         val seeks = mutableListOf<Long>()
-        val settled = CompletableDeferred<Unit>()
-        val scrubber = SeekScrubber(
-            scope = this,
-            pauseForPreview = { true },
-            resumeAfterPreview = {},
-            seekExactly = seeks::add,
-            seekSyncFrame = { error("Indexed target should be known") },
-            nearestKeyframeMs = { 6_000L },
-            showIndependentPreview = { true },
-            onPreviewSettled = { settled.complete(Unit) }
-        )
-        fun drag() {
-            scrubber.onStart(isLocalMedia = true, allowFastRelease = true)
-            scrubber.onUpdate(5_000L)
-            scrubber.onUpdate(6_300L)
-            scrubber.onUpdate(6_600L)
-        }
-        drag()
-        scrubber.onCommit(6_800L)
-        assertEquals(listOf(6_000L), seeks)
-        drag()
-        withTimeout(2_000) { settled.await() }
-        scrubber.onCommit(6_600L)
-        assertEquals(listOf(6_000L, 6_000L, 6_600L), seeks)
+        val previews = mutableListOf<Long>()
+        val settled = CompletableDeferred<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add,
+            nearestKeyframeMs = { if (it < 9_000L) 6_000L else 12_000L },
+            showIndependentPreview = { target, snapped ->
+                check(snapped)
+                previews += target
+                true
+            },
+            onPreviewSettled = { settled.complete(it) })
+        scrubber.onStart(isLocalMedia = true)
+        assertEquals(6_000L, scrubber.onUpdate(7_000L))
+        assertEquals(6_000L, scrubber.onUpdate(8_999L))
+        assertEquals(12_000L, scrubber.onUpdate(9_001L))
+        assertEquals(12_000L, withTimeout(2_000) { settled.await() })
+        scrubber.onCommit(10_100L)
+        assertEquals(listOf(6_000L, 12_000L), previews)
+        assertEquals(previews, seeks)
+    }
+
+    @Test
+    fun `a tap resolves its release coordinate and cancellation restores an unsnapped origin`() = runBlocking {
+        val seeks = mutableListOf<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add,
+            nearestKeyframeMs = { if (it < 9_000L) 6_000L else 12_000L })
+        scrubber.onStart(isLocalMedia = false)
+        scrubber.onUpdate(8_999L)
+        scrubber.onCommit(9_001L)
+        scrubber.onStart(isLocalMedia = true)
+        assertEquals(6_000L, scrubber.onUpdate(6_810L))
+        scrubber.onRevert(3_270L)
+        assertEquals(listOf(12_000L, 6_000L, 3_270L), seeks)
+    }
+
+    @Test
+    fun `an index arriving at release never moves the last displayed position`() = runBlocking {
+        val seeks = mutableListOf<Long>()
+        var keyframe: Long? = null
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, nearestKeyframeMs = { keyframe })
+        scrubber.onStart(isLocalMedia = false)
+        assertEquals(7_500L, scrubber.onUpdate(7_500L))
+        keyframe = 6_000L
+        scrubber.onCommit(7_500L)
+        scrubber.onStart(isLocalMedia = false)
+        assertEquals(6_000L, scrubber.onUpdate(7_500L))
+        scrubber.onCommit(7_500L)
+        assertEquals(listOf(7_500L, 6_000L), seeks)
     }
 
     @Test
     fun `direct HTTP prepares only the held position and reuses it on release`() = runBlocking {
         val exact = mutableListOf<Long>()
         val settled = CompletableDeferred<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, exact::add, showIndependentPreview = { true },
+        val scrubber = SeekScrubber(this, {}, {}, exact::add, showIndependentPreview = { _, _ -> true },
             onPreviewSettled = { settled.complete(it) })
         scrubber.onStart(isLocalMedia = false, prepareDuringDrag = true)
         scrubber.onUpdate(2_000)
@@ -113,7 +79,7 @@ class SeekScrubberTest {
     fun `local HD previews seek to sync frames and release refines the same target`() = runBlocking {
         val previews = mutableListOf<Long>()
         val exact = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, exact::add, seekSyncFrame = previews::add)
+        val scrubber = SeekScrubber(this, {}, {}, exact::add, seekSyncFrame = previews::add)
         scrubber.onStart(isLocalMedia = true, highResolution = true)
         scrubber.onUpdate(18_000L)
         scrubber.onCommit(18_000L)
@@ -125,7 +91,7 @@ class SeekScrubberTest {
     fun `an unfinished HD decode survives the normal preview timeout`() = runBlocking {
         var now = 0L
         val seeks = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, seeks::add, decoderReadyCount = { 7L }, nowMs = { now })
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, decoderReadyCount = { 7L }, nowMs = { now })
         scrubber.onStart(isLocalMedia = true, highResolution = true)
         scrubber.onUpdate(12_000L)
         now = 300L
@@ -140,11 +106,11 @@ class SeekScrubberTest {
         val events = mutableListOf<String>()
         val scrubber = SeekScrubber(
             scope = this,
-            pauseForPreview = { true },
+            pauseForPreview = {},
             resumeAfterPreview = { events += "resume" },
             seekExactly = { events += "seek $it" },
-            showIndependentPreview = {
-                events += "preview $it"
+            showIndependentPreview = { target, _ ->
+                events += "preview $target"
                 true
             },
             onPreviewSettled = { events += "settle $it" }
@@ -163,10 +129,10 @@ class SeekScrubberTest {
     fun `a prepared exact position survives a held release`() = runBlocking {
         val prepared = CompletableDeferred<Unit>()
         val seeks = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, {
+        val scrubber = SeekScrubber(this, {}, {}, {
             seeks += it
             prepared.complete(Unit)
-        }, showIndependentPreview = { true })
+        }, showIndependentPreview = { _, _ -> true })
         scrubber.onStart(true)
         scrubber.onUpdate(4400L)
         withTimeout(2000L) { prepared.await() }
@@ -177,7 +143,7 @@ class SeekScrubberTest {
     @Test
     fun `failed preview falls back immediately and cancel restores the starting position`() = runBlocking {
         val seeks = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, seeks::add, showIndependentPreview = { it < 5000L })
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, showIndependentPreview = { target, _ -> target < 5000L })
         scrubber.onStart(true)
         scrubber.onUpdate(4000L)
         scrubber.onUpdate(6000L)
@@ -192,10 +158,7 @@ class SeekScrubberTest {
             val events = mutableListOf<String>()
             val scrubber = SeekScrubber(
                 scope = this,
-                pauseForPreview = {
-                    events += "pause"
-                    true
-                },
+                pauseForPreview = { events += "pause" },
                 resumeAfterPreview = { events += "resume" },
                 seekExactly = { events += "seek $it" },
                 nowMs = { 0L },
@@ -218,7 +181,7 @@ class SeekScrubberTest {
         val arrived = CompletableDeferred<Unit>()
         val scrubber = SeekScrubber(
             scope = this,
-            pauseForPreview = { true },
+            pauseForPreview = {},
             resumeAfterPreview = {},
             seekExactly = {
                 seeks += it
@@ -242,7 +205,7 @@ class SeekScrubberTest {
         val arrived = CompletableDeferred<Unit>()
         val scrubber = SeekScrubber(
             scope = this,
-            pauseForPreview = { true },
+            pauseForPreview = {},
             resumeAfterPreview = {},
             seekExactly = {
                 seeks += it
@@ -265,7 +228,7 @@ class SeekScrubberTest {
     @Test
     fun `reversing to the submitted target cancels stale work across gestures`() = runBlocking {
         val seeks = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, seeks::add, nowMs = { 0L })
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, nowMs = { 0L })
         scrubber.onStart(true)
         scrubber.onUpdate(10_000L)
         scrubber.onUpdate(12_000L)
@@ -281,7 +244,7 @@ class SeekScrubberTest {
     @Test
     fun `tap seeks exactly once with or without a down preview`() = runBlocking {
         val seeks = mutableListOf<Long>()
-        val scrubber = SeekScrubber(this, { true }, {}, seeks::add)
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add)
         scrubber.onStart(false)
         scrubber.onUpdate(44_444L)
         scrubber.onCommit(44_444L)

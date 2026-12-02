@@ -371,7 +371,6 @@ class PlayerActivity : ComponentActivity() {
                     },
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
-                    onSeekDelta = { delta -> engine?.seekBy(delta) },
                     onSavePlaybackPosition = { engine?.state?.value?.let(::persistCurrentState) },
                     onPreviousVideo = { playRelativeFromPlaylist(-1) },
                     onNextVideo = { playRelativeFromPlaylist(1) },
@@ -980,7 +979,6 @@ private fun PlayerGestureScreen(
     onBack: () -> Unit,
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
-    onSeekDelta: (Long) -> Unit,
     onSavePlaybackPosition: () -> Unit,
     onPreviousVideo: () -> Unit,
     onNextVideo: () -> Unit,
@@ -1045,7 +1043,6 @@ private fun PlayerGestureScreen(
     val latestState by rememberUpdatedState(state)
     val latestGestureConfig by rememberUpdatedState(gestureConfig)
     val latestOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
-    val latestOnSeekDelta by rememberUpdatedState(onSeekDelta)
     val latestOnSavePlaybackPosition by rememberUpdatedState(onSavePlaybackPosition)
 
     val activeSeekHud = hudState as? GestureHudState.Seek
@@ -1061,8 +1058,10 @@ private fun PlayerGestureScreen(
         ScrubVideoPreview.sourceFor(state, request?.httpReferer, appSettings.extraLibVlcOptions)
     }
     val userAgent = request?.httpUserAgent?.takeIf { it.isNotBlank() } ?: appSettings.userAgent.ifBlank { null }
-    val preview = remember(engine, previewUri, userAgent) {
-        previewUri?.let { ScrubVideoPreview(context, it, userAgent) }
+    val referer = request?.httpReferer
+    val keyframes = remember(engine, state.uri, userAgent, referer) { ScrubKeyframes() }
+    val preview = remember(keyframes, previewUri) {
+        previewUri?.let { ScrubVideoPreview(context, it, userAgent, keyframes) }
     }
     LaunchedEffect(preview, overlayVisible) {
         if (overlayVisible || preview?.onDevice == true) {
@@ -1072,9 +1071,21 @@ private fun PlayerGestureScreen(
         }
     }
     val latestPreview by rememberUpdatedState(preview)
-    val fastScrubPlayback by rememberUpdatedState(appSettings.fastScrubPlayback)
-    val pointerTimeMs = remember { mutableLongStateOf(0L) }
-    val seekScrubber = remember(engine, state.uri) {
+    val snapEnabled = appSettings.fastScrubPlayback && canJump
+    val videoTracks = state.videoTracks.filter { it.id >= 0 }
+    val videoTrack = if (videoTracks.size > 1) videoTracks.indexOfFirst { it.isSelected } else 0
+    val hasVideo = state.videoMeta != null || videoTracks.isNotEmpty()
+    val snapTrack by rememberUpdatedState(videoTrack.takeIf { snapEnabled && hasVideo })
+    LaunchedEffect(keyframes, snapEnabled, hasVideo, preview) {
+        val uri = state.uri ?: return@LaunchedEffect
+        if (snapEnabled && hasVideo) {
+            // A warm preview normally publishes the map itself. Also support VLC-only playback.
+            if (preview != null) delay(500)
+            withContext(Dispatchers.IO) { keyframes.loadIfNeeded(context, uri, userAgent, referer) }
+        }
+    }
+    fun nearestKeyframeMs(positionMs: Long): Long? = snapTrack?.let { keyframes.nearestMs(positionMs, it) }
+    val seekScrubber = remember(keyframes) {
         val uri = state.uri
         var submittedGeneration: Long? = null
         var submittedTargetMs = 0L
@@ -1097,20 +1108,19 @@ private fun PlayerGestureScreen(
         }
         SeekScrubber(
             scope = scope,
-            inputTimeMs = { pointerTimeMs.longValue },
             decoderReadyCount = { engine?.decoderReadyCount() },
             pauseForPreview = {
                 activePreview = latestPreview
                 submittedGeneration = null
-                engine?.pauseForSeekPreview() == true
+                engine?.pauseForSeekPreview()
             },
             resumeAfterPreview = {
                 if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview()
                 handOffPreview()
                 activePreview = null
             },
-            showIndependentPreview = { target -> activePreview?.showFrame(target) == true },
-            nearestKeyframeMs = { target -> activePreview?.nearestKeyframeMs(target) },
+            showIndependentPreview = { target, snapped -> activePreview?.showFrame(target, snapped) == true },
+            nearestKeyframeMs = ::nearestKeyframeMs,
             onPreviewSettled = { handOffPreview() },
             seekSyncFrame = { submitSeek(it, fast = true) },
             seekExactly = { submitSeek(it, fast = false) }
@@ -1123,15 +1133,14 @@ private fun PlayerGestureScreen(
         val local = engine?.isLocalMedia() == true
         seekScrubber.onStart(
             isLocalMedia = local,
-            allowFastRelease = fastScrubPlayback && (video != null || latestState.videoTracks.any { it.id >= 0 }),
             prepareDuringDrag = local || ((uri?.scheme == "http" || uri?.scheme == "https") &&
                 !NetworkReadRecovery.isLoopbackHost(uri?.host)),
             highResolution = video == null || maxOf(video.width, video.height).let { it == 0 || it >= 1920 }
         )
     }
 
-    fun finishSeekPreview(targetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
-        seekScrubber.onCommit(targetMs, precision, atBoundary = targetMs == 0L || targetMs == latestState.durationMs)
+    fun finishSeekPreview(targetMs: Long) {
+        seekScrubber.onCommit(targetMs)
         latestOnSavePlaybackPosition()
     }
 
@@ -1184,9 +1193,7 @@ private fun PlayerGestureScreen(
                     startSeekPreview()
                 }
 
-                override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) {
-                    seekScrubber.onUpdate(targetMs, precision)
-                }
+                override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) = seekScrubber.onUpdate(targetMs)
 
                 override fun onSeekCommit(targetMs: Long) {
                     finishSeekPreview(targetMs)
@@ -1196,8 +1203,10 @@ private fun PlayerGestureScreen(
                     seekScrubber.onRevert(startPositionMs)
                 }
 
-                override fun onDoubleTapSeek(deltaMs: Long) {
-                    latestOnSeekDelta(deltaMs)
+                override fun onDoubleTapSeek(targetMs: Long): Long {
+                    val position = nearestKeyframeMs(targetMs) ?: targetMs
+                    if (latestState.isSeekable) engine?.seekTo(position)
+                    return position
                 }
 
                 override fun onBrightnessChanged(level: Float) {
@@ -1324,7 +1333,6 @@ private fun PlayerGestureScreen(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        pointerTimeMs.longValue = event.changes.first().uptimeMillis
                         if (overlayVisible && !isLocked &&
                             event.changes.any { it.pressed != it.previousPressed }
                         ) {
@@ -1548,24 +1556,22 @@ private fun PlayerGestureScreen(
                         overlayInteractionTick++
                         seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
                         isScrubbing = true
-                        scrubPositionMs = startTarget
                         scrubPrecision = PrecisionLevel.NORMAL
                         startSeekPreview()
-                        seekScrubber.onUpdate(startTarget)
+                        scrubPositionMs = seekScrubber.onUpdate(startTarget)
                     },
                     onScrubMove = { target, precision, precisionChanged ->
                         overlayInteractionTick++
-                        scrubPositionMs = target
+                        scrubPositionMs = seekScrubber.onUpdate(target)
                         scrubPrecision = precision
                         if (precisionChanged) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
-                        seekScrubber.onUpdate(target, precision)
                     },
-                    onScrubFinish = { finalTarget, precision ->
+                    onScrubFinish = { finalTarget ->
                         overlayInteractionTick++
                         isScrubbing = false
-                        finishSeekPreview(finalTarget, precision)
+                        finishSeekPreview(finalTarget)
                         scrubPrecision = PrecisionLevel.NORMAL
                     },
                     onScrubCancel = {
@@ -2244,7 +2250,7 @@ private fun BottomSeekBarContainer(
     onToggleRemainingTime: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
-    onScrubFinish: (Long, PrecisionLevel) -> Unit,
+    onScrubFinish: (Long) -> Unit,
     onScrubCancel: () -> Unit,
     utilityContent: @Composable () -> Unit
 ) {
@@ -2359,7 +2365,7 @@ private fun PrecisionSeekBar(
     isScrubbing: Boolean,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
-    onScrubFinish: (Long, PrecisionLevel) -> Unit,
+    onScrubFinish: (Long) -> Unit,
     onScrubCancel: () -> Unit
 ) {
     val density = LocalDensity.current.density
@@ -2407,7 +2413,7 @@ private fun PrecisionSeekBar(
                                 if (pointer.isConsumed) break
                                 finished = true
                                 val update = barController.onMove(pointer.position.x, pointer.position.y)
-                                latestOnFinish(update.targetMs, update.precision)
+                                latestOnFinish(update.targetMs)
                                 break
                             }
                             val update = barController.onMove(pointer.position.x, pointer.position.y)
