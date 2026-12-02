@@ -675,11 +675,10 @@ class PlayerActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             val prepared = withContext(Dispatchers.IO) {
-                val rawCandidates = linkedSetOf<Uri>()
+                val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
                 saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
                     runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
                 }
-                rawCandidates.addAll(request.subtitleUris)
                 if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
                     UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
                         SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
@@ -707,6 +706,10 @@ class PlayerActivity : ComponentActivity() {
                 attachedLayout?.let { activeEngine.attachVideoLayout(it) }
             }
             uiPreparedSubtitles = prepared
+            val firstSource = prepared.firstOrNull()?.sourceUri
+            val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
+                firstSource.toString() != saved?.externalSubUri
+            val savedSubtitleId = saved?.subtitleTrackId?.takeUnless { newRequestedSubtitle }
             activeEngine.open(
                 uri = request.uri,
                 title = title,
@@ -720,10 +723,13 @@ class PlayerActivity : ComponentActivity() {
                         SubtitleResolver.matchesLanguage(it.displayName, settings.subtitleLanguage)
                     } == true,
                 preferredAudioTrackId = saved?.audioTrackId?.takeIf { it >= 0 },
-                preferredSubtitleTrackId = saved?.subtitleTrackId?.let { if (it == SUBTITLES_DISABLED) -1 else it.takeIf { id -> id >= 0 } },
+                preferredSubtitleTrackId = when (savedSubtitleId) {
+                    SUBTITLES_DISABLED -> -1
+                    else -> savedSubtitleId?.takeIf { it >= 0 }
+                },
                 spuDelayUs = saved?.spuDelayUs ?: 0L,
                 audioDelayUs = saved?.audioDelayUs ?: 0L,
-                externalSubtitleUri = prepared.firstOrNull()?.sourceUri,
+                externalSubtitleUri = firstSource,
                 httpUserAgent = request.httpUserAgent,
                 httpReferer = request.httpReferer
             )
