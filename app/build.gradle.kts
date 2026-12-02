@@ -97,6 +97,9 @@ kotlin {
 
 dependencies {
     implementation("org.videolan.android:libvlc-all:3.7.8")
+    val media3Version = "1.11.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
 
     implementation(platform("androidx.compose:compose-bom:2025.05.00"))
     implementation("androidx.compose.ui:ui")

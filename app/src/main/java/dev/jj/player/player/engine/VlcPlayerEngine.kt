@@ -83,6 +83,7 @@ class VlcPlayerEngine(
 
     override val activeDialog: StateFlow<ActiveVlcDialog?> = dialogHandler.activeDialog
     override fun decoderReadyCount(): Long? = vlcDiagnostics.decoderReadyCount()
+    override fun previewGeneration(): Long? = vlcDiagnostics.previewGeneration()
 
     override fun currentPositionMs(): Long =
         if (released) _state.value.positionMs
@@ -326,6 +327,9 @@ class VlcPlayerEngine(
         }
 
         decoderMode.applyTo(media)
+        if (uri.scheme == "file" && config.extraOptions.isBlank()) {
+            media.addOption(":file-caching=100")
+        }
         if (initialPositionMs > 0L && isLocalMedia()) {
             // Let VLC queue the seek during input initialization, before the Playing event.
             media.addOption(":start-time=${initialPositionMs / 1_000.0}")

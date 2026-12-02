@@ -334,6 +334,7 @@ class PlayerActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 PlayerGestureScreen(
                     state = playerState,
+                    request = currentRequest,
                     engine = engine,
                     appSettings = currentSettings,
                     inPipMode = uiInPipMode,
@@ -953,6 +954,7 @@ class PlayerActivity : ComponentActivity() {
 @Composable
 private fun PlayerGestureScreen(
     state: PlayerState,
+    request: PlayRequest?,
     engine: PlayerEngine?,
     appSettings: AppSettings,
     inPipMode: Boolean,
@@ -1046,24 +1048,64 @@ private fun PlayerGestureScreen(
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
     val displayPosMs = if (isScrubbing) scrubPositionMs else activeSeekHud?.targetMs ?: state.positionMs
+    val previewUri = if (inPipMode || isLocked) null else {
+        ScrubVideoPreview.sourceFor(state, request?.httpReferer, appSettings.extraLibVlcOptions)
+    }
+    val userAgent = request?.httpUserAgent?.takeIf { it.isNotBlank() } ?: appSettings.userAgent.ifBlank { null }
+    val preview = remember(engine, previewUri, userAgent) {
+        previewUri?.let { ScrubVideoPreview(context, it, userAgent) }
+    }
+    LaunchedEffect(preview, overlayVisible) {
+        if (overlayVisible) {
+            delay(120)
+            preview?.warm(latestState.positionMs)
+        } else {
+            preview?.cool()
+        }
+    }
+    val latestPreview by rememberUpdatedState(preview)
     val seekScrubber = remember(engine, state.uri) {
         val uri = state.uri
+        var submittedGeneration: Long? = null
+        var activePreview: ScrubVideoPreview? = null
+        fun handOffPreview() {
+            val generation = submittedGeneration
+            activePreview?.finishWhenReady { generation == null || engine?.previewGeneration() != generation }
+        }
         SeekScrubber(
             scope = scope,
             decoderReadyCount = { engine?.decoderReadyCount() },
-            pauseForPreview = { engine?.pauseForSeekPreview() },
-            resumeAfterPreview = { if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview() },
+            pauseForPreview = {
+                activePreview = latestPreview
+                submittedGeneration = null
+                engine?.pauseForSeekPreview()
+            },
+            resumeAfterPreview = {
+                if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview()
+                handOffPreview()
+                activePreview = null
+            },
+            showIndependentPreview = { target -> activePreview?.showFrame(target) == true },
+            onPreviewSettled = { handOffPreview() },
             seekExactly = { targetMs ->
-                if (engine?.state?.value?.uri == uri) engine?.seekTo(targetMs, fast = false)
+                if (engine?.state?.value?.uri == uri) {
+                    submittedGeneration = engine?.previewGeneration()
+                    engine?.seekTo(targetMs, fast = false)
+                }
             }
         )
     }
 
     fun startSeekPreview() {
-        seekScrubber.onStart(isLocalMedia = engine?.isLocalMedia() == true)
+        val video = latestState.videoMeta
+        seekScrubber.onStart(
+            isLocalMedia = engine?.isLocalMedia() == true,
+            highResolution = video != null && maxOf(video.width, video.height) >= 1920
+        )
     }
 
     fun finishSeekPreview(targetMs: Long) {
+        latestPreview?.freeze()
         seekScrubber.onCommit(targetMs)
         latestOnSavePlaybackPosition()
     }
@@ -1277,6 +1319,19 @@ private fun PlayerGestureScreen(
                     translationY = videoPanY
                 )
         )
+
+        if (preview != null) {
+            androidx.compose.runtime.key(preview) {
+                AndroidView(
+                    factory = { preview },
+                    update = { it.aspectMode = state.aspectMode },
+                    modifier = Modifier.fillMaxSize().graphicsLayer(
+                        scaleX = zoomScale, scaleY = zoomScale,
+                        translationX = videoPanX, translationY = videoPanY
+                    )
+                )
+            }
+        }
 
         Box(
             modifier = Modifier

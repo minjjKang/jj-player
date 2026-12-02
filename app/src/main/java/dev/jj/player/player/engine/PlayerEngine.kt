@@ -8,6 +8,7 @@ interface PlayerEngine {
     val state: StateFlow<PlayerState>
     val activeDialog: StateFlow<ActiveVlcDialog?>
     fun decoderReadyCount(): Long?
+    fun previewGeneration(): Long? = null
     fun currentPositionMs(): Long
 
     fun attachVideoLayout(layout: VLCVideoLayout)

@@ -34,6 +34,7 @@ typedef struct {
     pthread_mutex_t lock;
     Module decoder;
     Module output;
+    jlong firstPictureCount;
     jlong decoderReadyCount;
     char chroma[5];
 } Diagnostics;
@@ -41,6 +42,13 @@ typedef struct {
 static void capture(Diagnostics *data, const libvlc_log_t *ctx,
                     const char *format, va_list args)
 {
+    // The video decoder has a post-seek picture ready for the output surface.
+    if (strcmp(format, "Received first picture") == 0 || strcmp(format, "end of video preroll") == 0) {
+        pthread_mutex_lock(&data->lock);
+        data->firstPictureCount++;
+        pthread_mutex_unlock(&data->lock);
+        return;
+    }
     // In LibVLC 3 this is emitted after the input has waited for its decoders
     // during preroll. Use it only to pace requests, never as a displayed PTS.
     if (strcmp(format, "Decoder wait done in %d ms") == 0) {
@@ -185,6 +193,20 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeRead(
         (*env)->DeleteLocalRef(env, item);
     }
     return result;
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_jj_player_player_engine_VlcDiagnostics_nativePreviewGeneration(
+        JNIEnv *env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    Diagnostics *data = (Diagnostics *)(uintptr_t)handle;
+    pthread_mutex_lock(&data->lock);
+    // Decoders which do not emit a video-preroll message still complete the input wait.
+    jlong count = data->firstPictureCount + data->decoderReadyCount;
+    pthread_mutex_unlock(&data->lock);
+    return count;
 }
 
 JNIEXPORT jlong JNICALL

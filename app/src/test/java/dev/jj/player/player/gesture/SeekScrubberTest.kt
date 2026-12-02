@@ -8,6 +8,69 @@ import org.junit.Test
 
 class SeekScrubberTest {
     @Test
+    fun `an unfinished HD decode survives the normal preview timeout`() = runBlocking {
+        var now = 0L
+        val seeks = mutableListOf<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, decoderReadyCount = { 7L }, nowMs = { now })
+        scrubber.onStart(isLocalMedia = true, highResolution = true)
+        scrubber.onUpdate(12_000L)
+        now = 300L
+        scrubber.onUpdate(15_000L)
+        assertEquals(listOf(12_000L), seeks)
+        scrubber.onCommit(16_000L)
+        assertEquals(listOf(12_000L, 16_000L), seeks)
+    }
+
+    @Test
+    fun `moving a separate preview commits only the final position to playback`() = runBlocking {
+        val events = mutableListOf<String>()
+        val scrubber = SeekScrubber(
+            scope = this,
+            pauseForPreview = {},
+            resumeAfterPreview = { events += "resume" },
+            seekExactly = { events += "seek $it" },
+            showIndependentPreview = {
+                events += "preview $it"
+                true
+            },
+            onPreviewSettled = { events += "settle $it" }
+        )
+        scrubber.onStart(false)
+        scrubber.onUpdate(9000L)
+        scrubber.onUpdate(8000L)
+        scrubber.onUpdate(8000L)
+        scrubber.onCommit(7900L)
+        assertEquals(listOf("preview 9000", "preview 8000", "seek 7900", "resume"), events)
+    }
+
+    @Test
+    fun `a prepared exact position survives a held release`() = runBlocking {
+        val prepared = CompletableDeferred<Unit>()
+        val seeks = mutableListOf<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, {
+            seeks += it
+            prepared.complete(Unit)
+        }, showIndependentPreview = { true })
+        scrubber.onStart(true)
+        scrubber.onUpdate(4400L)
+        withTimeout(2000L) { prepared.await() }
+        scrubber.onCommit(4400L)
+        assertEquals(listOf(4400L), seeks)
+    }
+
+    @Test
+    fun `failed preview falls back immediately and cancel restores the starting position`() = runBlocking {
+        val seeks = mutableListOf<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, seeks::add, showIndependentPreview = { it < 5000L })
+        scrubber.onStart(false)
+        scrubber.onUpdate(4000L)
+        scrubber.onUpdate(6000L)
+        assertEquals(listOf(6000L), seeks)
+        scrubber.onRevert(1000L)
+        assertEquals(listOf(6000L, 1000L), seeks)
+    }
+
+    @Test
     fun `release submits the finger position immediately before resuming`() = runBlocking {
         for (local in listOf(false, true)) {
             val events = mutableListOf<String>()
