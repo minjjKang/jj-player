@@ -23,12 +23,6 @@ enum class EndBehavior(val label: String) {
 }
 
 @Serializable
-enum class SeekPreviewMode {
-    THUMBNAIL,
-    REAL_TIME
-}
-
-@Serializable
 data class AppSettings(
     // Decoder
     val defaultDecoderMode: String = DecoderMode.AUTO.name,
@@ -59,7 +53,6 @@ data class AppSettings(
     val asymmetricSeekPrecision: Boolean = false,
     val doubleTapSeekSeconds: Int = 10, // 5..60
     val longPressSpeed: Float = 2.0f, // 1.25..3.0
-    val seekPreviewMode: SeekPreviewMode = SeekPreviewMode.THUMBNAIL,
 
     // Subtitle
     val autoLoadSubtitles: Boolean = true,

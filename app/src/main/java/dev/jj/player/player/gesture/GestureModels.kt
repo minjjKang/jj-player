@@ -18,12 +18,7 @@ enum class HapticCue {
 }
 
 sealed interface GestureHudState {
-    data class Seek(
-        val targetMs: Long,
-        val deltaMs: Long,
-        val durationMs: Long,
-        val precision: PrecisionLevel
-    ) : GestureHudState
+    data class Seek(val startPositionMs: Long) : GestureHudState
 
     data class Brightness(
         val level: Float // -1f = auto, 0f..1f = manual
@@ -65,7 +60,8 @@ interface GestureCallback {
     fun onLockedTap()
     fun onSeekStart()
     fun onSeekPreview(targetMs: Long, precision: PrecisionLevel)
-    fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean = true)
+    fun onSeekCommit(targetMs: Long)
+    fun onSeekCancel(startPositionMs: Long)
     fun onDoubleTapSeek(deltaMs: Long)
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)

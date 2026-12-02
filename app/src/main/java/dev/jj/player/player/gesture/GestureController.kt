@@ -197,7 +197,7 @@ class GestureController(
 
     fun onCancel() {
         when (state) {
-            State.SEEKING -> callback.onSeekCommit(startSeekTimeMs, allowKeyframe = false)
+            State.SEEKING -> callback.onSeekCancel(startSeekTimeMs)
             State.LONG_PRESS_SPEED -> callback.onRateOverrideEnd(savedRateBeforeLongPress)
             else -> Unit
         }
@@ -320,14 +320,7 @@ class GestureController(
         currentSeekTargetMs = clamped
 
         callback.onSeekPreview(clamped, PrecisionLevel.NORMAL)
-        callback.onHudChanged(
-            GestureHudState.Seek(
-                targetMs = clamped,
-                deltaMs = clamped - startSeekTimeMs,
-                durationMs = seekDurationMs,
-                precision = PrecisionLevel.NORMAL
-            )
-        )
+        callback.onHudChanged(GestureHudState.Seek(startPositionMs = startSeekTimeMs))
     }
 
     private fun updateBrightness(y: Float) {

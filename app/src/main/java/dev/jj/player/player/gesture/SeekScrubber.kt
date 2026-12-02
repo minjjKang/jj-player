@@ -1,6 +1,12 @@
 package dev.jj.player.player.gesture
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
 class SeekScrubber(
+    private val scope: CoroutineScope,
     private val localFastIntervalMs: Long = 120L,
     private val networkFastIntervalMs: Long = 400L,
     private val localExactIntervalMs: Long = 250L,
@@ -10,61 +16,82 @@ class SeekScrubber(
     private val isPlaying: () -> Boolean = { false },
     private val pausePlayback: () -> Unit = {},
     private val resumePlayback: () -> Unit = {},
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val commitSeek: (targetMs: Long, fast: Boolean) -> Unit = performSeek
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
+    private data class SeekRequest(val targetMs: Long, val fast: Boolean)
+
     private var active = false
-    private var previewEnabled = false
     private var isLocalMedia = true
     private var keyframesOnly = false
     private var pausedForPrecision = false
     private var savedVolumePercent = 100
     private var lastPreviewSentAtMs = 0L
-    private var lastSentTargetMs = -1L
+    private var lastPreview: SeekRequest? = null
+    private var pendingPreview: Job? = null
 
-    fun onStart(previewEnabled: Boolean, isLocalMedia: Boolean, keyframesOnly: Boolean = false) {
+    fun onStart(isLocalMedia: Boolean, keyframesOnly: Boolean = false) {
         onCancel()
         active = true
-        this.previewEnabled = previewEnabled
         this.isLocalMedia = isLocalMedia
         this.keyframesOnly = keyframesOnly
-        pausedForPrecision = false
-        lastPreviewSentAtMs = 0L
-        lastSentTargetMs = -1L
-        if (previewEnabled) {
-            savedVolumePercent = getVolumePercent()
-            if (savedVolumePercent > 0) {
-                setVolumePercent(0)
-            }
-        }
+        savedVolumePercent = getVolumePercent()
+        if (savedVolumePercent > 0) setVolumePercent(0)
     }
 
     fun onUpdate(targetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
-        if (!active || !previewEnabled) return
-        val useExact = !keyframesOnly && isLocalMedia &&
-            (precision == PrecisionLevel.FINE || precision == PrecisionLevel.ULTRA_FINE)
+        if (!active) return
+        val useExact = !keyframesOnly && isLocalMedia && precision != PrecisionLevel.NORMAL
+        val request = SeekRequest(targetMs, fast = !useExact)
+        cancelPendingPreview()
+        if (request == lastPreview) return
+
         val interval = when {
             !isLocalMedia -> networkFastIntervalMs
             keyframesOnly -> maxOf(localFastIntervalMs, localExactIntervalMs)
             useExact -> localExactIntervalMs
             else -> localFastIntervalMs
         }
-        val now = nowMs()
-        if (now - lastPreviewSentAtMs < interval) return
-        if (targetMs == lastSentTargetMs) return
-        if (useExact && !pausedForPrecision && isPlaying()) {
+        val waitMs = if (lastPreview == null) 0L else interval - (nowMs() - lastPreviewSentAtMs)
+        if (waitMs <= 0L) {
+            sendPreview(request)
+        } else {
+            pendingPreview = scope.launch {
+                delay(waitMs)
+                pendingPreview = null
+                sendPreview(request)
+            }
+        }
+    }
+
+    private fun sendPreview(request: SeekRequest) {
+        if (!request.fast && !pausedForPrecision && isPlaying()) {
             pausePlayback()
             pausedForPrecision = true
         }
-        lastPreviewSentAtMs = now
-        lastSentTargetMs = targetMs
-        performSeek(targetMs, !useExact)
+        lastPreviewSentAtMs = nowMs()
+        lastPreview = request
+        performSeek(request.targetMs, request.fast)
     }
 
-    fun onCommit(finalTargetMs: Long, fast: Boolean = false) {
+    fun onCommit(finalTargetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
         if (!active) return
         try {
-            commitSeek(finalTargetMs, fast)
+            if (lastPreview == null) {
+                val fast = keyframesOnly && isLocalMedia && precision == PrecisionLevel.NORMAL
+                performSeek(finalTargetMs, fast)
+            } else if (precision != PrecisionLevel.NORMAL && lastPreview != SeekRequest(finalTargetMs, fast = false)) {
+                // The precision modes promise the selected timestamp, even after a fast preview.
+                performSeek(finalTargetMs, false)
+            }
+        } finally {
+            onCancel()
+        }
+    }
+
+    fun onRevert(startPositionMs: Long) {
+        if (!active) return
+        try {
+            if (lastPreview != null) performSeek(startPositionMs, false)
         } finally {
             onCancel()
         }
@@ -73,11 +100,17 @@ class SeekScrubber(
     fun onCancel() {
         if (!active) return
         active = false
-        if (previewEnabled) {
-            setVolumePercent(savedVolumePercent)
-        }
+        cancelPendingPreview()
+        lastPreview = null
+        setVolumePercent(savedVolumePercent)
         if (pausedForPrecision) {
+            pausedForPrecision = false
             resumePlayback()
         }
+    }
+
+    private fun cancelPendingPreview() {
+        pendingPreview?.cancel()
+        pendingPreview = null
     }
 }
