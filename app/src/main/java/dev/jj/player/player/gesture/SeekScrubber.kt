@@ -15,8 +15,11 @@ class SeekScrubber(
     private val networkIntervalMs: Long = 400L,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val showIndependentPreview: (Long) -> Boolean = { false },
-    private val onPreviewSettled: (Long) -> Unit = {}
+    private val onPreviewSettled: (Long) -> Unit = {},
+    private val seekSyncFrame: ((Long) -> Unit)? = null
 ) {
+    private var useSyncFrames = false
+    private var submittedExact = false
     private var active = false
     private var intervalMs = localIntervalMs
     private var submittedMs: Long? = null
@@ -30,7 +33,10 @@ class SeekScrubber(
         onCancel()
         active = true
         intervalMs = if (isLocalMedia) localIntervalMs else networkIntervalMs
-        if (highResolution && decoderReadyCount() != null) {
+        useSyncFrames = highResolution && seekSyncFrame != null
+        if (useSyncFrames) {
+            intervalMs = if (isLocalMedia) 100L else 180L
+        } else if (highResolution && decoderReadyCount() != null) {
             // Give long GOPs time to produce a picture. A ready decoder still dispatches immediately.
             intervalMs = maxOf(intervalMs, if (isLocalMedia) 1_000L else 1_800L)
         }
@@ -47,7 +53,7 @@ class SeekScrubber(
             // Let playback take over the exact frame when the finger dwells.
             dispatchJob = scope.launch {
                 delay(80)
-                if (targetMs != submittedMs) dispatchLatest() else pendingMs = null
+                if (targetMs != submittedMs || !submittedExact) dispatchLatest(exact = true) else pendingMs = null
                 onPreviewSettled(targetMs)
             }
             return
@@ -77,19 +83,20 @@ class SeekScrubber(
         }
     }
 
-    private fun dispatchLatest() {
+    private fun dispatchLatest(exact: Boolean = !useSyncFrames) {
         val target = pendingMs ?: return
         pendingMs = null
         submittedAtMs = nowMs()
         submittedGeneration = decoderReadyCount()
         submittedMs = target
-        seekExactly(target)
+        submittedExact = exact
+        if (exact) seekExactly(target) else seekSyncFrame?.invoke(target)
     }
 
     fun onCommit(finalTargetMs: Long) {
         if (!active) return
         try {
-            if (submittedMs != finalTargetMs) seekExactly(finalTargetMs)
+            if (!submittedExact || submittedMs != finalTargetMs) seekExactly(finalTargetMs)
         } finally {
             onCancel()
         }

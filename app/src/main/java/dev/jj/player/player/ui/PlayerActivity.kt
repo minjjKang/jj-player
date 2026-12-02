@@ -1087,6 +1087,9 @@ private fun PlayerGestureScreen(
             },
             showIndependentPreview = { target -> activePreview?.showFrame(target) == true },
             onPreviewSettled = { handOffPreview() },
+            seekSyncFrame = { target ->
+                if (engine?.state?.value?.uri == uri) engine?.seekTo(target, fast = true)
+            },
             seekExactly = { targetMs ->
                 if (engine?.state?.value?.uri == uri) {
                     submittedGeneration = engine?.previewGeneration()
@@ -1100,7 +1103,7 @@ private fun PlayerGestureScreen(
         val video = latestState.videoMeta
         seekScrubber.onStart(
             isLocalMedia = engine?.isLocalMedia() == true,
-            highResolution = video != null && maxOf(video.width, video.height) >= 1920
+            highResolution = video == null || maxOf(video.width, video.height).let { it == 0 || it >= 1920 }
         )
     }
 
