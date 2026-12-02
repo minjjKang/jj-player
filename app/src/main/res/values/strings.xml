@@ -115,4 +115,8 @@
     <string name="media_default">미디어 기본값</string>
     <string name="audio_language">선호 음성 언어</string>
     <string name="subtitle_language">선호 자막 언어</string>
+    <string name="jump_time">특정 시각으로 이동</string>
+    <string name="jump_time_format">분:초 또는 시:분:초</string>
+    <string name="jump_time_invalid">영상 길이 안의 시각을 입력하세요.</string>
+    <string name="jump_time_apply">이동</string>
 </resources>

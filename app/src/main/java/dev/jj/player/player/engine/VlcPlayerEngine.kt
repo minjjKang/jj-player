@@ -288,6 +288,8 @@ class VlcPlayerEngine(
                 isPlaying = false,
                 bufferingPct = 0f,
                 positionMs = initialPositionMs,
+                isSeekable = false,
+                durationMs = 0L,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
                 diagnostics = PlaybackDiagnostics(),
@@ -708,6 +710,7 @@ class VlcPlayerEngine(
                         isPlaying = true,
                         bufferingPct = 100f,
                         durationMs = length,
+                        isSeekable = mediaPlayer.isSeekable,
                         ended = false
                     )
                 }
@@ -769,6 +772,9 @@ class VlcPlayerEngine(
                     lastReconnectPosMs = -1L
                 }
                 _state.update { it.copy(positionMs = pos) }
+            }
+            MediaPlayer.Event.SeekableChanged -> {
+                _state.update { it.copy(isSeekable = mediaPlayer.isSeekable) }
             }
             MediaPlayer.Event.LengthChanged -> {
                 _state.update { it.copy(durationMs = event.lengthChanged.coerceAtLeast(0L)) }

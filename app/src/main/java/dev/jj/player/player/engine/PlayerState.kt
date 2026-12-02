@@ -8,6 +8,7 @@ data class PlayerState(
     val isPlaying: Boolean = false,
     val bufferingPct: Float = 100f,
     val positionMs: Long = 0L,
+    val isSeekable: Boolean = false,
     val durationMs: Long = 0L,
     val playbackRate: Float = 1f,
     val requestedDecoderMode: DecoderMode = DecoderMode.AUTO,

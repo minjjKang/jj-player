@@ -1033,6 +1033,8 @@ private fun PlayerGestureScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSpuDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
+    val canJump = state.isSeekable && state.durationMs > 0
     var showToolsDialog by remember { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
 
@@ -1238,7 +1240,7 @@ private fun PlayerGestureScreen(
     }
 
     val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
-        showInfoDialog || showToolsDialog || showPipPrompt ||
+        showInfoDialog || showTimeDialog || showToolsDialog || showPipPrompt ||
         resumePrompt != null || activeDialog != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
@@ -1249,6 +1251,7 @@ private fun PlayerGestureScreen(
             showAudioDialog = false
             showSpuDialog = false
             showInfoDialog = false
+            showTimeDialog = false
             showToolsDialog = false
         }
     }
@@ -1484,6 +1487,8 @@ private fun PlayerGestureScreen(
                         abStartMs = abStartMs,
                         abEndMs = abEndMs,
                         sleepTimerRemainingSec = sleepTimerRemainingSec,
+                        canJump = canJump,
+                        onJump = { showTimeDialog = true },
                         onToggleRemainingTime = {
                             overlayInteractionTick++
                             showRemainingTime = !showRemainingTime
@@ -1636,6 +1641,8 @@ private fun PlayerGestureScreen(
                     abStartMs = abStartMs,
                     abEndMs = abEndMs,
                     sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    canJump = canJump,
+                    onJump = { showTimeDialog = true },
                     onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
                     onScrubStart = {},
                     onScrubMove = { _, _, _ -> },
@@ -1754,6 +1761,32 @@ private fun PlayerGestureScreen(
             onSelectSmiClass = onSelectSmiClass,
             onAdjustDelayUs = onAdjustSubtitleDelayUs,
             onDismiss = { showSpuDialog = false }
+        )
+    }
+
+    if (showTimeDialog && canJump) {
+        var input by remember { mutableStateOf("") }
+        val targetMs = parsePlaybackTime(input, state.durationMs)
+        AlertDialog(
+            onDismissRequest = { showTimeDialog = false },
+            title = { Text(stringResource(R.string.jump_time)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.jump_time_format)) },
+                    isError = input.isNotEmpty() && targetMs == null,
+                    supportingText = { if (input.isNotEmpty() && targetMs == null) Text(stringResource(R.string.jump_time_invalid)) }
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = targetMs != null, onClick = {
+                    targetMs?.let { onSeekCommit(it, false) }
+                    showTimeDialog = false
+                }) { Text(stringResource(R.string.jump_time_apply)) }
+            },
+            dismissButton = { TextButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
         )
     }
 
@@ -2217,6 +2250,8 @@ private fun BottomSeekBarContainer(
     abStartMs: Long?,
     abEndMs: Long?,
     sleepTimerRemainingSec: Int?,
+    canJump: Boolean,
+    onJump: () -> Unit,
     onToggleRemainingTime: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
@@ -2255,7 +2290,14 @@ private fun BottomSeekBarContainer(
                     formatDuration(durationMs)
                 }
                 Text(
-                    text = "${formatDuration(displayPosMs)} / $rightTimeText",
+                    text = formatDuration(displayPosMs),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable(enabled = canJump, onClickLabel = stringResource(R.string.jump_time), onClick = onJump)
+                )
+                Text(
+                    text = "/ $rightTimeText",
                     color = Color.White,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
