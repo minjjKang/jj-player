@@ -36,6 +36,7 @@ import kotlin.math.roundToInt
 @OptIn(UnstableApi::class)
 internal class ScrubVideoPreview(context: Context, private val uri: Uri, private val userAgent: String?) :
     FrameLayout(context) {
+    private var rendered = false
     private val hlsPlaylist = isHttpPlaylist(uri)
     private var player: ExoPlayer? = null
     private var texture: TextureView? = null
@@ -105,6 +106,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         lastPositionMs = positionMs
         lastStepMs = stepMs
         dragging = true
+        if (rendered) alpha = 1f
         val decoder = player ?: return open(positionMs, warm = false)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val windowUs = toleranceMs / 100 * 100_000
@@ -174,7 +176,10 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
                 }
 
                 override fun onRenderedFirstFrame() {
-                    if (player === decoder && dragging) alpha = 1f
+                    if (player === decoder) {
+                        rendered = true
+                        if (dragging) alpha = 1f
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -241,6 +246,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         alpha = 0f
         val decoder = player
         player = null
+        rendered = false
         decoder?.release()
         texture?.let(::removeView)
         texture = null
@@ -288,29 +294,26 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
     }
 
     companion object {
-        private val networkFormats = setOf("mp4", "m4v", "mov", "mkv", "webm", "m3u8")
-
         private fun isHttpPlaylist(uri: Uri): Boolean = (uri.scheme == "http" || uri.scheme == "https") &&
             uri.lastPathSegment?.endsWith(".m3u8", ignoreCase = true) == true
 
         fun sourceFor(state: PlayerState, referrer: String?, extraVlcOptions: String): Uri? {
             val uri = state.uri ?: return null
-            val hls = isHttpPlaylist(uri)
+            val metadataMayBePending = isHttpPlaylist(uri) || uri.scheme == "content"
             val video = state.videoMeta
             val longSide = video?.let { maxOf(it.width, it.height) } ?: 0
             val videoTracks = state.videoTracks.count { it.id >= 0 }
             // LibVLC may expose a VOD playlist's seekable timeline before resolving its video metadata.
             if (!state.isSeekable || state.durationMs <= 0 || longSide in 1 until 1920 ||
-                (longSide == 0 && !hls) ||
-                state.requestedDecoderMode != DecoderMode.AUTO || extraVlcOptions.isNotBlank() ||
-                videoTracks > 1 || (videoTracks == 0 && !hls) ||
+                (longSide == 0 && !metadataMayBePending) ||
+                (state.requestedDecoderMode != DecoderMode.AUTO && state.requestedDecoderMode != DecoderMode.HW_PLUS) || extraVlcOptions.isNotBlank() ||
+                videoTracks > 1 || (videoTracks == 0 && !metadataMayBePending) ||
                 state.subtitleTracks.any { it.id >= 0 && it.isSelected }
             ) return null
             return when (uri.scheme) {
                 "file", "content" -> uri
                 "http", "https" -> uri.takeIf {
-                    it.userInfo == null && referrer.isNullOrBlank() &&
-                        it.lastPathSegment?.substringAfterLast('.')?.lowercase() in networkFormats
+                    it.userInfo == null && referrer.isNullOrBlank()
                 }
                 else -> null
             }

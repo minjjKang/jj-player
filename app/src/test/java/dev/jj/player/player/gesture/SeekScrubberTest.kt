@@ -9,6 +9,18 @@ import org.junit.Test
 
 class SeekScrubberTest {
     @Test
+    fun `local HD previews seek to sync frames and release refines the same target`() = runBlocking {
+        val previews = mutableListOf<Long>()
+        val exact = mutableListOf<Long>()
+        val scrubber = SeekScrubber(this, {}, {}, exact::add, seekSyncFrame = previews::add)
+        scrubber.onStart(isLocalMedia = true, highResolution = true)
+        scrubber.onUpdate(18_000L)
+        scrubber.onCommit(18_000L)
+        assertEquals(listOf(18_000L), previews)
+        assertEquals(listOf(18_000L), exact)
+    }
+
+    @Test
     fun `an unfinished HD decode survives the normal preview timeout`() = runBlocking {
         var now = 0L
         val seeks = mutableListOf<Long>()
@@ -82,9 +94,10 @@ class SeekScrubberTest {
                 pauseForPreview = { events += "pause" },
                 resumeAfterPreview = { events += "resume" },
                 seekExactly = { events += "seek $it" },
-                nowMs = { 0L }
+                nowMs = { 0L },
+                seekSyncFrame = { events += "sync $it" }
             )
-            scrubber.onStart(local)
+            scrubber.onStart(isLocalMedia = local, highResolution = !local)
             scrubber.onUpdate(10_000L)
             scrubber.onUpdate(20_000L)
             scrubber.onCommit(21_000L)
