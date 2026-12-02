@@ -10,6 +10,17 @@ import java.io.File
 
 object UriResolver {
 
+    private val deviceVolumes = setOf("internal", "external", "external_primary")
+
+    fun isOnDeviceStorage(uri: Uri): Boolean {
+        if (uri.scheme != "content") return uri.scheme == "file"
+        return when (uri.authority) {
+            "com.android.externalstorage.documents" -> true
+            "media" -> uri.pathSegments.firstOrNull() in deviceVolumes
+            else -> false
+        }
+    }
+
     fun resolveLocalFile(context: Context, uri: Uri): File? {
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val path = uri.path ?: return null

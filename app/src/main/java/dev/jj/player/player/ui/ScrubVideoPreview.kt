@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.jj.player.media.UriResolver
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.PlayerState
@@ -38,13 +39,20 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
     FrameLayout(context) {
     private var rendered = false
     private val hlsPlaylist = isHttpPlaylist(uri)
+    private val network = uri.scheme == "http" || uri.scheme == "https"
+    val onDevice = UriResolver.isOnDeviceStorage(uri)
     private var player: ExoPlayer? = null
+    private var keyframes: ScrubKeyframes? = null
     private var texture: TextureView? = null
     private var videoSize = VideoSize.UNKNOWN
     private var failed = false
     private var dragging = false
+    private data class OutputFrame(val positionMs: Long, val atMs: Long)
+
     @Volatile
-    private var lastOutputMs = 0L
+    private var lastOutput: OutputFrame? = null
+    private var correctedOutput: OutputFrame? = null
+    private var networkLeadMs = 160L
     private var handoff: Runnable? = null
     private var lastInputMs = 0L
     private var lastPositionMs = 0L
@@ -69,9 +77,10 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
 
     private val available get() = !failed && isAttachedToWindow && windowVisibility == VISIBLE
 
+    fun nearestKeyframeMs(positionMs: Long): Long? = keyframes?.nearestMs(positionMs)
+
     fun warm(positionMs: Long) {
         if (!available || player != null) return
-        val network = uri.scheme == "http" || uri.scheme == "https"
         if (network && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) return
         open(positionMs, warm = true)
     }
@@ -89,14 +98,26 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         // Bound both the lead and the seek tolerance in finger travel time. A reversal starts exact.
         val continuing = dragging && elapsedMs in 5..80 &&
             ((stepMs > 0 && lastStepMs > 0) || (stepMs < 0 && lastStepMs < 0))
+        val output = lastOutput
+        if (!continuing) {
+            networkLeadMs = 160L
+            correctedOutput = output
+        } else if (network && output != null && output !== correctedOutput) {
+            // Measure how far behind the finger the picture was when it arrived, in wall time.
+            val ageMs = now - output.atMs
+            val lagMs = (positionMs - output.positionMs).toDouble() * elapsedMs / stepMs - ageMs
+            networkLeadMs = (networkLeadMs + (lagMs.coerceIn(-160.0, 160.0) / 2).toLong()).coerceIn(0, 350)
+            correctedOutput = output
+        }
+        val frameWaitMs = if (network) networkLeadMs else (now - (output?.atMs ?: 0L)).coerceIn(25, 200)
+        val maxLeadMs = if (network) 8_000L else 2_000L
         val leadMs = if (continuing && abs(stepMs) < 1_500) {
-            (stepMs * 70 / elapsedMs).coerceIn(-1_600, 1_600)
+            (stepMs * frameWaitMs / elapsedMs).coerceIn(-maxLeadMs, maxLeadMs)
         } else {
             0L
         }
-        val frameWaitMs = (now - lastOutputMs).coerceIn(60, 240)
         val toleranceMs = if (continuing) {
-            (abs(stepMs).coerceAtMost(4_000) * frameWaitMs / elapsedMs).coerceAtMost(3_000)
+            (abs(stepMs).coerceAtMost(4_000) * 150 / elapsedMs).coerceAtMost(4_000)
         } else if (!dragging && abs(positionMs - (requestedMs ?: positionMs)) > 1_000) {
             3_000L
         } else {
@@ -106,11 +127,19 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         lastPositionMs = positionMs
         lastStepMs = stepMs
         dragging = true
+        if (stopped) rendered = false
         if (rendered) alpha = 1f
         val decoder = player ?: return open(positionMs, warm = false)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val windowUs = toleranceMs / 100 * 100_000
-        seek(decoder, (positionMs + leadMs).coerceIn(0, duration), windowUs)
+        val predictedMs = (positionMs + leadMs).coerceIn(0, duration)
+        val syncMs = if (windowUs > 0) nearestKeyframeMs(predictedMs) else null
+        if (syncMs != null && abs(syncMs - predictedMs) <= windowUs / 1_000L) {
+            // Several consecutive pointer positions often resolve to the same sample.
+            seek(decoder, syncMs, 1_000L)
+        } else {
+            seek(decoder, predictedMs, windowUs)
+        }
         if (stopped) {
             stopped = false
             decoder.prepare()
@@ -139,11 +168,15 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
                 .setTargetBufferBytes(16 * 1024 * 1024)
                 .build()
             val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+            val index = ScrubKeyframes()
+            keyframes = index
+            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), index)
             val decoder = ExoPlayer.Builder(context).setMediaSourceFactory(sources).setLoadControl(load).build()
             player = decoder
             decoder.volume = 0f
-            decoder.setVideoFrameMetadataListener { _, _, _, _ -> lastOutputMs = SystemClock.uptimeMillis() }
+            decoder.setVideoFrameMetadataListener { timeUs, _, _, _ ->
+                lastOutput = OutputFrame(timeUs / 1_000L, SystemClock.uptimeMillis())
+            }
             decoder.trackSelectionParameters = decoder.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -197,7 +230,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         }
     }
 
-    fun freeze() {
+    private fun freeze() {
         if (!dragging) return
         if (!stopped) {
             player?.stop()
@@ -211,7 +244,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         val showing = alpha > 0f
         dragging = false
         if (!showing) {
-            release()
+            if (!onDevice) release()
             return
         }
         val deadline = SystemClock.uptimeMillis() + 1_800
@@ -220,14 +253,15 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
                 if (ready() || SystemClock.uptimeMillis() >= deadline) {
                     alpha = 0f
                     // Give the compositor a refresh before release can block the UI thread.
-                    handoff = Runnable { release() }.also { postDelayed(it, 32) }
+                    handoff = null
+                    if (!onDevice) handoff = Runnable { release() }.also { postOnAnimation(it) }
                 } else {
                     postOnAnimation(this)
                 }
             }
         }
         handoff = check
-        postOnAnimation(check)
+        check.run()
     }
 
     private fun disable() {
@@ -246,6 +280,7 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
         alpha = 0f
         val decoder = player
         player = null
+        keyframes = null
         rendered = false
         decoder?.release()
         texture?.let(::removeView)
@@ -304,7 +339,8 @@ internal class ScrubVideoPreview(context: Context, private val uri: Uri, private
             val longSide = video?.let { maxOf(it.width, it.height) } ?: 0
             val videoTracks = state.videoTracks.count { it.id >= 0 }
             // LibVLC may expose a VOD playlist's seekable timeline before resolving its video metadata.
-            if (!state.isSeekable || state.durationMs <= 0 || longSide in 1 until 1920 ||
+            val network = uri.scheme == "http" || uri.scheme == "https"
+            if (!state.isSeekable || state.durationMs <= 0 || (!network && longSide in 1 until 1920) ||
                 (longSide == 0 && !metadataMayBePending) ||
                 (state.requestedDecoderMode != DecoderMode.AUTO && state.requestedDecoderMode != DecoderMode.HW_PLUS) || extraVlcOptions.isNotBlank() ||
                 videoTracks > 1 || (videoTracks == 0 && !metadataMayBePending) ||

@@ -7,14 +7,16 @@ import org.junit.Test
 
 class LoopbackSeekSchedulerTest {
     private val seeks = mutableListOf<Long>()
+    private val fastSeeks = mutableListOf<Boolean>()
     private var timer: Pair<Runnable, Long>? = null
     private var paused = false
     private var seekAccepted = true
     private val scheduler = LoopbackSeekScheduler(
         seekTimeoutMs = 2_000L,
         bufferingTimeoutMs = 5_000L,
-        seek = { positionMs ->
+        seek = { positionMs, fast ->
             seeks += positionMs
+            fastSeeks += fast
             seekAccepted
         },
         isPaused = { paused },
@@ -151,5 +153,16 @@ class LoopbackSeekSchedulerTest {
         val callback = checkNotNull(timer).first
         timer = null
         callback.run()
+    }
+
+    @Test
+    fun `an exact correction at the same position follows a queued sync frame seek`() {
+        scheduler.request(100L)
+        scheduler.request(900L, fast = true)
+        expireTimeout()
+        scheduler.request(900L)
+        expireTimeout()
+        assertEquals(listOf(100L, 900L, 900L), seeks)
+        assertEquals(listOf(false, true, false), fastSeeks)
     }
 }

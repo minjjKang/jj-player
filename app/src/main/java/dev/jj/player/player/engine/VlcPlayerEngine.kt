@@ -11,6 +11,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import dev.jj.player.R
+import dev.jj.player.media.UriResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,7 +72,7 @@ class VlcPlayerEngine(
     private val loopbackSeekScheduler = LoopbackSeekScheduler(
         seekTimeoutMs = maxOf(1_000L, config.networkCachingMs + 500L),
         bufferingTimeoutMs = maxOf(5_000L, config.networkCachingMs + 2_000L),
-        seek = { positionMs -> performSeek(positionMs, fast = false) },
+        seek = ::performSeek,
         isPaused = { mediaPlayer.playerState == IMedia.State.Paused },
         postTimeout = { callback, delayMs -> mainHandler.postDelayed(callback, delayMs) },
         cancelTimeout = { mainHandler.removeCallbacks(it) }
@@ -358,7 +359,7 @@ class VlcPlayerEngine(
         }
 
         decoderMode.applyTo(media)
-        if (uri.scheme == "file" && config.extraOptions.isBlank()) {
+        if (UriResolver.isOnDeviceStorage(uri) && config.extraOptions.isBlank()) {
             media.addOption(":file-caching=100")
         }
         // Limit dav1d's decode queue and leave CPU time for audio and output during preroll.
@@ -453,11 +454,12 @@ class VlcPlayerEngine(
         }
     }
 
-    override fun pauseForSeekPreview() {
-        if (released || backgrounded) return
+    override fun pauseForSeekPreview(): Boolean {
+        if (released || backgrounded) return false
         if (runCatching { mediaPlayer.isPlaying }.getOrDefault(false)) {
             resumeAfterScrub = runCatching { mediaPlayer.pause() }.isSuccess
         }
+        return resumeAfterScrub
     }
 
     override fun resumeAfterSeekPreview() {
@@ -487,7 +489,7 @@ class VlcPlayerEngine(
 
     override fun seekTo(positionMs: Long, fast: Boolean) {
         if (!released && !inputTerminated && isLoopbackHttpMedia()) {
-            loopbackSeekScheduler.request(clampSeekPosition(positionMs))
+            loopbackSeekScheduler.request(clampSeekPosition(positionMs), fast)
         } else {
             performSeek(positionMs, fast)
         }

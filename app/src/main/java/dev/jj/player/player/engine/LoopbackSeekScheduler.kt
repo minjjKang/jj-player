@@ -4,30 +4,32 @@ package dev.jj.player.player.engine
 internal class LoopbackSeekScheduler(
     private val seekTimeoutMs: Long,
     private val bufferingTimeoutMs: Long,
-    private val seek: (positionMs: Long) -> Boolean,
+    private val seek: (positionMs: Long, fast: Boolean) -> Boolean,
     private val isPaused: () -> Boolean,
     private val postTimeout: (Runnable, Long) -> Unit,
     private val cancelTimeout: (Runnable) -> Unit
 ) {
-    private var inFlightTargetMs: Long? = null
-    private var pendingTargetMs: Long? = null
+    private data class Request(val positionMs: Long, val fast: Boolean)
+
+    private var inFlight: Request? = null
+    private var pending: Request? = null
     private var sawBuffering = false
     private val timeout = Runnable(::finishSeek)
 
-    val requestedPositionMs: Long? get() = pendingTargetMs ?: inFlightTargetMs
+    val requestedPositionMs: Long? get() = (pending ?: inFlight)?.positionMs
 
-    fun request(positionMs: Long) {
-        val inFlight = inFlightTargetMs
+    fun request(positionMs: Long, fast: Boolean = false) {
+        val target = Request(positionMs, fast)
         if (inFlight != null) {
-            pendingTargetMs = positionMs.takeUnless { it == inFlight }
-        } else if (seek(positionMs)) {
-            inFlightTargetMs = positionMs
+            pending = target.takeUnless { it == inFlight }
+        } else if (seek(positionMs, fast)) {
+            inFlight = target
             postTimeout(timeout, seekTimeoutMs)
         }
     }
 
     fun onBuffering(percent: Float) {
-        if (inFlightTargetMs == null) return
+        if (inFlight == null) return
         if (percent < 100f) {
             if (!sawBuffering) {
                 sawBuffering = true
@@ -50,15 +52,15 @@ internal class LoopbackSeekScheduler(
     }
 
     fun clear() {
-        pendingTargetMs = null
-        inFlightTargetMs = null
+        pending = null
+        inFlight = null
         sawBuffering = false
         cancelTimeout(timeout)
     }
 
     private fun finishSeek() {
-        val target = pendingTargetMs
+        val target = pending
         clear()
-        target?.let(::request)
+        if (target != null) request(target.positionMs, target.fast)
     }
 }

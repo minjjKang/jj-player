@@ -43,6 +43,7 @@ data class AppSettings(
 
     // Gesture
     val enableSwipeSeek: Boolean = true,
+    val fastScrubPlayback: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
     val enableDoubleTapGesture: Boolean = true,

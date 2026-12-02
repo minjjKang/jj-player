@@ -353,6 +353,12 @@ private fun SettingsScreen(
                 onCheckedChange = { v -> onUpdate { it.copy(enableSwipeSeek = v) } }
             )
             SwitchSettingRow(
+                title = stringResource(R.string.fast_scrub_playback),
+                summary = stringResource(R.string.fast_scrub_playback_summary),
+                checked = settings.fastScrubPlayback,
+                onCheckedChange = { v -> onUpdate { it.copy(fastScrubPlayback = v) } }
+            )
+            SwitchSettingRow(
                 title = "좌측 상하 밝기 조절",
                 checked = settings.enableBrightnessGesture,
                 onCheckedChange = { v -> onUpdate { it.copy(enableBrightnessGesture = v) } }

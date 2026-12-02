@@ -38,7 +38,8 @@ interface PlayerEngine {
     fun pause()
     fun stop()
     fun togglePlayPause()
-    fun pauseForSeekPreview()
+    /** Returns whether playback should resume after this gesture. */
+    fun pauseForSeekPreview(): Boolean
     fun resumeAfterSeekPreview()
 
     fun seekTo(positionMs: Long, fast: Boolean = false)

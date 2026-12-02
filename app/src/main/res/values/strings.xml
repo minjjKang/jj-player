@@ -127,4 +127,6 @@
     <string name="subtitle_font_error">글꼴을 읽을 수 없습니다. 32MB 이하의 TTF 또는 OTF 파일을 선택하세요.</string>
     <string name="subtitle_sample">한글 자막 미리보기</string>
     <string name="subtitle_style_scope">글자색은 텍스트 자막에, 가져온 글꼴은 외부 SRT·SMI에 다음 재생부터 적용됩니다. 원본 ASS 스타일과 이미지 자막은 그대로 표시됩니다.</string>
+    <string name="fast_scrub_playback">빠른 드래그 후 키프레임 재생</string>
+    <string name="fast_scrub_playback_summary">재생 중 빠르게 끌다 놓으면 가까운 키프레임에서 시작합니다. 정확한 위치를 선택하려면 잠시 멈췄다가 놓으세요.</string>
 </resources>
