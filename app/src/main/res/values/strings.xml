@@ -112,4 +112,7 @@
     <string name="diagnostics_thermal">Android Thermal Status: %1$s</string>
     <string name="diagnostics_sustained_loss">출력 프레임 손실이 지속됩니다.</string>
     <string name="diagnostics_low_output">출력 FPS가 원본 FPS와 배속 기준보다 계속 낮습니다.</string>
+    <string name="media_default">미디어 기본값</string>
+    <string name="audio_language">선호 음성 언어</string>
+    <string name="subtitle_language">선호 자막 언어</string>
 </resources>

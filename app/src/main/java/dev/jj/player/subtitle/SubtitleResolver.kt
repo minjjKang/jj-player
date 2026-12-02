@@ -8,7 +8,8 @@ object SubtitleResolver {
 
     fun findMatchingSubtitles(
         videoFile: File,
-        preferredLangs: List<String> = listOf("ko", "kor", "kr", "en", "eng")
+        preferredLangs: List<String> = listOf("ko", "kor", "kr", "en", "eng"),
+        preferTagged: Boolean = false
     ): List<File> {
         val parent = videoFile.parentFile ?: return emptyList()
         if (!parent.isDirectory) return emptyList()
@@ -36,7 +37,7 @@ object SubtitleResolver {
                 if (langTag != null) {
                     candidates += Candidate(
                         file = file,
-                        langRank = rankLanguage(langTag, preferredLangs),
+                        langRank = rankLanguage(langTag, preferredLangs, preferTagged),
                         extRank = supportedExtensions.indexOf(ext)
                     )
                 }
@@ -47,6 +48,18 @@ object SubtitleResolver {
             .sortedWith(compareBy<Candidate> { it.langRank }.thenBy { it.extRank }.thenBy { it.file.name })
             .map { it.file }
             .distinctBy { it.canonicalPath }
+    }
+
+    fun findMatchingSubtitles(videoFile: File, language: String): List<File> {
+        if (language !in dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages) return findMatchingSubtitles(videoFile)
+        val aliases = listOf(language, java.util.Locale.forLanguageTag(language).isO3Language) + when (language) {
+            "ko" -> listOf("kr")
+            "de" -> listOf("ger")
+            "fr" -> listOf("fre")
+            "zh" -> listOf("chi")
+            else -> emptyList()
+        }
+        return findMatchingSubtitles(videoFile, aliases, preferTagged = true)
     }
 
     private fun extractMatchingLangTag(fileStem: String, videoStem: String, allowLooseInSubDir: Boolean): String? {
@@ -63,14 +76,14 @@ object SubtitleResolver {
         return null
     }
 
-    private fun rankLanguage(langTag: String, preferredLangs: List<String>): Int {
-        if (langTag.isEmpty()) return 0
+    private fun rankLanguage(langTag: String, preferredLangs: List<String>, preferTagged: Boolean): Int {
+        if (langTag.isEmpty()) return if (preferTagged) preferredLangs.size + 1 else 0
         preferredLangs.forEachIndexed { idx, pref ->
             if (langTag == pref.lowercase() || langTag.startsWith("${pref.lowercase()}.")) {
                 return idx + 1
             }
         }
-        return preferredLangs.size + 1
+        return preferredLangs.size + 2
     }
 
     private data class Candidate(

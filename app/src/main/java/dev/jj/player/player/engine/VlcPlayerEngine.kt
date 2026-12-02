@@ -192,7 +192,8 @@ class VlcPlayerEngine(
             playbackRate = current.playbackRate,
             subtitleUris = pendingSubtitleUris,
             preferredAudioTrackId = current.audioTracks.firstOrNull { it.isSelected }?.id ?: pendingAudioTrackId,
-            preferredSubtitleTrackId = current.subtitleTracks.firstOrNull { it.isSelected }?.id ?: pendingSubtitleTrackId,
+            preferredSubtitleTrackId = if (current.subtitlesExplicitlyDisabled) -1 else
+                current.subtitleTracks.firstOrNull { it.isSelected && it.id >= 0 }?.id ?: pendingSubtitleTrackId,
             spuDelayUs = current.spuDelayUs,
             audioDelayUs = current.audioDelayUs,
             externalSubtitleUri = current.externalSubtitleUri,
@@ -294,6 +295,7 @@ class VlcPlayerEngine(
                 aspectMode = aspectMode,
                 videoMeta = null,
                 audioTracks = emptyList(),
+                subtitlesExplicitlyDisabled = preferredSubtitleTrackId == -1,
                 subtitleTracks = emptyList(),
                 videoTracks = emptyList(),
                 spuDelayUs = spuDelayUs,
@@ -475,11 +477,14 @@ class VlcPlayerEngine(
     }
 
     override fun selectAudioTrack(trackId: Int) {
+        pendingAudioTrackId = null
         mediaPlayer.audioTrack = trackId
         refreshTracks()
     }
 
     override fun selectSubtitleTrack(trackId: Int) {
+        pendingSubtitleTrackId = null
+        _state.update { it.copy(subtitlesExplicitlyDisabled = trackId == -1) }
         mediaPlayer.spuTrack = trackId
         refreshTracks()
     }
@@ -490,6 +495,10 @@ class VlcPlayerEngine(
     }
 
     override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) {
+        if (select) {
+            pendingSubtitleTrackId = null
+            _state.update { it.copy(subtitlesExplicitlyDisabled = false) }
+        }
         pendingSubtitleUris = listOf(uri)
         mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, uri, select)
         _state.update { it.copy(externalSubtitleUri = sourceUri ?: uri) }
@@ -551,6 +560,16 @@ class VlcPlayerEngine(
     }
 
     private fun refreshTracks() {
+        pendingAudioTrackId?.let { id ->
+            if (mediaPlayer.audioTracks?.any { it.id == id } == true && mediaPlayer.setAudioTrack(id)) {
+                pendingAudioTrackId = null
+            }
+        }
+        pendingSubtitleTrackId?.let { id ->
+            if (mediaPlayer.spuTracks?.any { it.id == id } == true && mediaPlayer.setSpuTrack(id)) {
+                pendingSubtitleTrackId = null
+            }
+        }
         val selectedAudio = mediaPlayer.audioTrack
         val selectedSpu = mediaPlayer.spuTrack
         val selectedVideo = mediaPlayer.videoTrack
@@ -677,18 +696,6 @@ class VlcPlayerEngine(
                     val target = pendingSeekMs
                     pendingSeekMs = 0L
                     mediaPlayer.setTime(target, false)
-                }
-                pendingAudioTrackId?.let { desiredAudio ->
-                    pendingAudioTrackId = null
-                    if (mediaPlayer.audioTracks?.any { it.id == desiredAudio } == true) {
-                        mediaPlayer.audioTrack = desiredAudio
-                    }
-                }
-                pendingSubtitleTrackId?.let { desiredSub ->
-                    pendingSubtitleTrackId = null
-                    if (mediaPlayer.spuTracks?.any { it.id == desiredSub } == true) {
-                        mediaPlayer.spuTrack = desiredSub
-                    }
                 }
                 if (pendingSpuDelayUs != 0L) {
                     mediaPlayer.setSpuDelay(pendingSpuDelayUs)

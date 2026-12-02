@@ -16,6 +16,7 @@ data class PlayerState(
     val aspectMode: AspectMode = AspectMode.FIT,
     val videoMeta: VideoTrackMeta? = null,
     val audioTracks: List<TrackInfo> = emptyList(),
+    val subtitlesExplicitlyDisabled: Boolean = false,
     val subtitleTracks: List<TrackInfo> = emptyList(),
     val videoTracks: List<TrackInfo> = emptyList(),
     val spuDelayUs: Long = 0L,

@@ -39,6 +39,9 @@ data class AppSettings(
     val dav1dThreads: Int = 0,
     val videoOutputMode: String = VideoOutputMode.AUTO.name,
 
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = "",
+
     // Audio
     val enableVolumeBoost: Boolean = true,
     val maxBoostPercent: Int = 200, // 100..200
@@ -130,6 +133,8 @@ data class AppSettings(
         val clean = sanitized()
         return VlcEngineConfig(
             networkCachingMs = clean.networkCachingMs,
+            audioLanguage = clean.audioLanguage,
+            subtitleLanguage = clean.subtitleLanguage,
             timeStretch = clean.audioTimeStretch,
             verboseLogs = clean.verboseLogs,
             keystorePath = keystorePath,

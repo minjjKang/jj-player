@@ -139,6 +139,8 @@ private enum class ActiveChoiceDialog {
     DOUBLE_TAP_SEC,
     LONG_PRESS_SPEED,
     SUB_ENCODING,
+    AUDIO_LANGUAGE,
+    SUB_LANGUAGE,
     SMI_CLASS,
     SUB_FONT_SIZE,
     SUB_OUTLINE,
@@ -171,6 +173,10 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var choiceDialog by remember { mutableStateOf<ActiveChoiceDialog?>(null) }
+    val languageOptions = listOf("" to stringResource(R.string.media_default)) +
+        dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages.map { tag ->
+            tag to java.util.Locale.forLanguageTag(tag).displayLanguage
+        }
     var textDialog by remember { mutableStateOf<ActiveTextDialog?>(null) }
     var codecReportText by remember { mutableStateOf<String?>(null) }
     var crashLogText by remember { mutableStateOf<String?>(null) }
@@ -298,6 +304,11 @@ private fun SettingsScreen(
 
             HorizontalDivider()
             SectionHeader("오디오")
+            ClickableSettingRow(
+                title = stringResource(R.string.audio_language),
+                summary = languageOptions.firstOrNull { it.first == settings.audioLanguage }?.second ?: stringResource(R.string.media_default),
+                onClick = { choiceDialog = ActiveChoiceDialog.AUDIO_LANGUAGE }
+            )
             SwitchSettingRow(
                 title = "볼륨 부스트 허용",
                 summary = "시스템 최대 볼륨 초과 시 소프트웨어 증폭 사용",
@@ -377,6 +388,11 @@ private fun SettingsScreen(
 
             HorizontalDivider()
             SectionHeader("자막")
+            ClickableSettingRow(
+                title = stringResource(R.string.subtitle_language),
+                summary = languageOptions.firstOrNull { it.first == settings.subtitleLanguage }?.second ?: stringResource(R.string.media_default),
+                onClick = { choiceDialog = ActiveChoiceDialog.SUB_LANGUAGE }
+            )
             SwitchSettingRow(
                 title = "같은 폴더 자막 자동 로드",
                 summary = "동일 폴더 및 Subs/ 하위 폴더 자막 자동 탐색",
@@ -630,6 +646,22 @@ private fun SettingsScreen(
             options = listOf("MS949" to "CP949 / EUC-KR (한국어)", "UTF-8" to "UTF-8", "UTF-16LE" to "UTF-16LE", "Shift_JIS" to "Shift_JIS (일본어)"),
             selected = settings.fallbackEncoding,
             onSelect = { v -> onUpdate { it.copy(fallbackEncoding = v) } },
+            onDismiss = { choiceDialog = null }
+        )
+
+        ActiveChoiceDialog.AUDIO_LANGUAGE -> SingleChoiceDialog(
+            title = stringResource(R.string.audio_language),
+            options = languageOptions,
+            selected = settings.audioLanguage,
+            onSelect = { value -> onUpdate { it.copy(audioLanguage = value) } },
+            onDismiss = { choiceDialog = null }
+        )
+
+        ActiveChoiceDialog.SUB_LANGUAGE -> SingleChoiceDialog(
+            title = stringResource(R.string.subtitle_language),
+            options = languageOptions,
+            selected = settings.subtitleLanguage,
+            onSelect = { value -> onUpdate { it.copy(subtitleLanguage = value) } },
             onDismiss = { choiceDialog = null }
         )
 

@@ -14,6 +14,8 @@ enum class VideoOutputMode(val label: String) {
 
 data class VlcEngineConfig(
     val networkCachingMs: Int = 1500,
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = "",
     val timeStretch: Boolean = true,
     val verboseLogs: Boolean = false,
     val keystorePath: String? = null,
@@ -31,9 +33,12 @@ data class VlcEngineConfig(
 )
 
 object VlcOptionsBuilder {
+    val trackLanguages = listOf("ko", "en", "ja", "zh", "fr", "de", "es")
 
     fun build(config: VlcEngineConfig = VlcEngineConfig()): ArrayList<String> {
         val options = arrayListOf<String>()
+        if (config.audioLanguage in trackLanguages) options.add("--audio-language=${config.audioLanguage},any")
+        if (config.subtitleLanguage in trackLanguages) options.add("--sub-language=${config.subtitleLanguage}")
         options.add(if (config.timeStretch) "--audio-time-stretch" else "--no-audio-time-stretch")
         options.add("--audio-resampler")
         options.add("soxr")

@@ -171,6 +171,9 @@ private data class ResumePrompt(
     val savedState: MediaStateEntity
 )
 
+// Older history uses -1 for both unknown and unselected tracks.
+private const val SUBTITLES_DISABLED = -2
+
 class PlayerActivity : ComponentActivity() {
 
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -692,7 +695,7 @@ class PlayerActivity : ComponentActivity() {
                 rawCandidates.addAll(request.subtitleUris)
                 if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
                     UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
-                        SubtitleResolver.findMatchingSubtitles(localFile)
+                        SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
                             .take(3)
                             .forEach { rawCandidates.add(Uri.fromFile(it)) }
                     }
@@ -717,7 +720,7 @@ class PlayerActivity : ComponentActivity() {
                 playbackRate = rate,
                 subtitleUris = prepared.map { it.playbackUri },
                 preferredAudioTrackId = saved?.audioTrackId?.takeIf { it >= 0 },
-                preferredSubtitleTrackId = saved?.subtitleTrackId?.takeIf { it >= 0 },
+                preferredSubtitleTrackId = saved?.subtitleTrackId?.let { if (it == SUBTITLES_DISABLED) -1 else it.takeIf { id -> id >= 0 } },
                 spuDelayUs = saved?.spuDelayUs ?: 0L,
                 audioDelayUs = saved?.audioDelayUs ?: 0L,
                 externalSubtitleUri = prepared.firstOrNull()?.sourceUri,
@@ -886,7 +889,7 @@ class PlayerActivity : ComponentActivity() {
     private fun persistCurrentState(state: PlayerState) {
         val uri = state.uri ?: return
         val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }?.id ?: -1
-        val selectedSub = state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
+        val selectedSub = if (state.subtitlesExplicitlyDisabled) SUBTITLES_DISABLED else state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
         saveScope.launch {
             repository.saveProgress(
                 uri = uri,
