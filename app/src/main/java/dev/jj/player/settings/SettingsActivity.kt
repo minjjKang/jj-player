@@ -136,7 +136,6 @@ private enum class ActiveChoiceDialog {
     DAV1D_THREADS,
     VIDEO_OUTPUT,
     MAX_BOOST,
-    SEEK_RANGE,
     DOUBLE_TAP_SEC,
     LONG_PRESS_SPEED,
     SUB_ENCODING,
@@ -348,15 +347,10 @@ private fun SettingsScreen(
             HorizontalDivider()
             SectionHeader("제스처")
             SwitchSettingRow(
-                title = "좌우 스와이프 탐색",
-                summary = "화면 좌우 드래그로 탐색 (정밀 탐색은 재생바에서 위로 드래그)",
+                title = stringResource(R.string.swipe_seek),
+                summary = stringResource(R.string.swipe_seek_summary),
                 checked = settings.enableSwipeSeek,
                 onCheckedChange = { v -> onUpdate { it.copy(enableSwipeSeek = v) } }
-            )
-            ClickableSettingRow(
-                title = stringResource(R.string.swipe_seek_range),
-                summary = stringResource(R.string.swipe_seek_range_summary, settings.seekRangeSeconds),
-                onClick = { choiceDialog = ActiveChoiceDialog.SEEK_RANGE }
             )
             SwitchSettingRow(
                 title = "좌측 상하 밝기 조절",
@@ -643,16 +637,6 @@ private fun SettingsScreen(
             options = listOf(100, 125, 150, 175, 200).map { it.toString() to "$it%" },
             selected = settings.maxBoostPercent.toString(),
             onSelect = { v -> onUpdate { it.copy(maxBoostPercent = v.toIntOrNull() ?: 200) } },
-            onDismiss = { choiceDialog = null }
-        )
-
-        ActiveChoiceDialog.SEEK_RANGE -> SingleChoiceDialog(
-            title = stringResource(R.string.swipe_seek_range),
-            options = listOf(30, 60, 120, 180, 300, 600).map {
-                it.toString() to stringResource(R.string.swipe_seek_range_seconds, it)
-            },
-            selected = settings.seekRangeSeconds.toString(),
-            onSelect = { v -> onUpdate { it.copy(seekRangeSeconds = v.toIntOrNull() ?: 120) } },
             onDismiss = { choiceDialog = null }
         )
 

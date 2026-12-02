@@ -91,17 +91,17 @@ class GestureControllerTest {
         val snap = defaultSnapshot(posMs = 300_000L)
 
         ctrl.onDown(200f, 200f, snap)
-        ctrl.onMove(450f, 200f, snap) // +25% of 120s = +30s -> 330_000ms (NORMAL)
-        assertEquals(330_000L, cb.lastPreviewMs)
+        ctrl.onMove(450f, 200f, snap)
+        assertEquals(550_000L, cb.lastPreviewMs)
         assertEquals(PrecisionLevel.NORMAL, cb.lastPreviewPrecision)
 
         // Vertical drift up or down on screen keeps NORMAL (precision moved to SeekBar)
-        ctrl.onMove(650f, 80f, snap) // +20% of 120s * 1.0 = +24s -> 354_000ms
-        assertEquals(354_000L, cb.lastPreviewMs)
+        ctrl.onMove(650f, 80f, snap)
+        assertEquals(750_000L, cb.lastPreviewMs)
         assertEquals(PrecisionLevel.NORMAL, cb.lastPreviewPrecision)
 
         ctrl.onUp(650f, 80f)
-        assertEquals(354_000L, cb.lastCommitMs)
+        assertEquals(750_000L, cb.lastCommitMs)
         assertNull(cb.lastHud)
     }
 
@@ -127,26 +127,38 @@ class GestureControllerTest {
 
         ctrl.onDown(500f, 250f, snap)
         ctrl.onMove(625f, 250f, snap)
-        assertEquals(4_250L, cb.lastPreviewMs)
+        assertEquals(5_000L, cb.lastPreviewMs)
 
         ctrl.onMove(375f, 250f, snap)
-        assertEquals(3_750L, cb.lastPreviewMs)
+        assertEquals(3_000L, cb.lastPreviewMs)
         ctrl.onUp(350f, 250f)
-        assertEquals(3_700L, cb.lastCommitMs)
+        assertEquals(2_800L, cb.lastCommitMs)
     }
 
     @Test
-    fun `horizontal swipes respect the configured range limit on a long video`() {
+    fun `horizontal swipe matches seek bar drag in both directions on a long video`() {
         val cb = RecordingCallback()
-        val ctrl = createController(cb, GestureConfig(seekRangeMs = 30_000L))
-        val snap = defaultSnapshot(posMs = 180_000L, durationMs = 360_000L)
+        val ctrl = createController(cb)
+        val seekBar = SeekBarPrecisionController()
+        val snap = defaultSnapshot(posMs = 3_600_000L, durationMs = 7_200_000L)
+        val barWidthPx = 800f
 
-        ctrl.onDown(400f, 250f, snap)
-        ctrl.onMove(650f, 250f, snap)
-        ctrl.onUp(650f, 250f)
+        ctrl.onDown(500f, 250f, snap, seekBarWidthPx = barWidthPx)
+        seekBar.onDown(x = 400f, y = 0f, barWidthPx = barWidthPx, density = 1f, durationMs = snap.durationMs)
+        ctrl.onMove(600f, 250f, snap)
+        assertEquals(4_500_000L, cb.lastPreviewMs)
+        assertEquals(seekBar.onMove(x = 500f, y = 0f).targetMs, cb.lastPreviewMs)
 
-        assertEquals(187_500L, cb.lastPreviewMs)
-        assertEquals(187_500L, cb.lastCommitMs)
+        ctrl.onMove(400f, 250f, snap)
+        assertEquals(2_700_000L, cb.lastPreviewMs)
+        assertEquals(seekBar.onMove(x = 300f, y = 0f).targetMs, cb.lastPreviewMs)
+
+        ctrl.onMove(950f, 250f, snap)
+        assertEquals(snap.durationMs, cb.lastPreviewMs)
+        ctrl.onMove(50f, 250f, snap)
+        assertEquals(0L, cb.lastPreviewMs)
+        ctrl.onUp(50f, 250f)
+        assertEquals(0L, cb.lastCommitMs)
     }
 
     @Test
