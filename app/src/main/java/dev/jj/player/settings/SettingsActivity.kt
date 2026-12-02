@@ -63,7 +63,6 @@ import dev.jj.player.data.AppSettings
 import dev.jj.player.data.EndBehavior
 import dev.jj.player.data.MediaStateRepository
 import dev.jj.player.data.ResumeMode
-import dev.jj.player.data.SeekPreviewMode
 import dev.jj.player.data.SettingsRepository
 import dev.jj.player.diagnostics.CrashLogger
 import dev.jj.player.player.engine.AspectMode
@@ -137,7 +136,6 @@ private enum class ActiveChoiceDialog {
     DAV1D_THREADS,
     VIDEO_OUTPUT,
     MAX_BOOST,
-    SEEK_PREVIEW_MODE,
     SEEK_RANGE,
     DOUBLE_TAP_SEC,
     LONG_PRESS_SPEED,
@@ -354,11 +352,6 @@ private fun SettingsScreen(
                 summary = "화면 좌우 드래그로 탐색 (정밀 탐색은 재생바에서 위로 드래그)",
                 checked = settings.enableSwipeSeek,
                 onCheckedChange = { v -> onUpdate { it.copy(enableSwipeSeek = v) } }
-            )
-            ClickableSettingRow(
-                title = stringResource(R.string.seek_preview_mode),
-                summary = seekPreviewModeLabel(settings.seekPreviewMode),
-                onClick = { choiceDialog = ActiveChoiceDialog.SEEK_PREVIEW_MODE }
             )
             ClickableSettingRow(
                 title = stringResource(R.string.swipe_seek_range),
@@ -653,14 +646,6 @@ private fun SettingsScreen(
             onDismiss = { choiceDialog = null }
         )
 
-        ActiveChoiceDialog.SEEK_PREVIEW_MODE -> SingleChoiceDialog(
-            title = stringResource(R.string.seek_preview_mode),
-            options = SeekPreviewMode.entries.map { it.name to seekPreviewModeLabel(it) },
-            selected = settings.seekPreviewMode.name,
-            onSelect = { v -> onUpdate { it.copy(seekPreviewMode = SeekPreviewMode.valueOf(v)) } },
-            onDismiss = { choiceDialog = null }
-        )
-
         ActiveChoiceDialog.SEEK_RANGE -> SingleChoiceDialog(
             title = stringResource(R.string.swipe_seek_range),
             options = listOf(30, 60, 120, 180, 300, 600).map {
@@ -933,14 +918,6 @@ private fun SettingsScreen(
         )
     }
 }
-
-@Composable
-private fun seekPreviewModeLabel(mode: SeekPreviewMode): String = stringResource(
-    when (mode) {
-        SeekPreviewMode.THUMBNAIL -> R.string.seek_preview_thumbnail
-        SeekPreviewMode.REAL_TIME -> R.string.seek_preview_real_time
-    }
-)
 
 @Composable
 private fun dav1dThreadLabel(count: Int): String = if (count == 0) {
