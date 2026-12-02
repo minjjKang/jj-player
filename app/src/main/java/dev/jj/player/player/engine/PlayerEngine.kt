@@ -33,6 +33,7 @@ interface PlayerEngine {
 
     fun play()
     fun pause()
+    fun resumeAfterSeekPreview()
     fun stop()
     fun togglePlayPause()
 

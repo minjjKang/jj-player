@@ -17,7 +17,6 @@ data class GestureConfig(
     val rightZoneStartRatio: Float = 0.55f,
     val touchSlopDp: Float = 12f,
     val directionBias: Float = 1.5f,
-    val seekRangeMs: Long = 120_000L,
     val l1OffsetDp: Float = 48f,
     val l2OffsetDp: Float = 112f,
     val asymmetricPrecision: Boolean = false,

@@ -389,6 +389,12 @@ class VlcPlayerEngine(
         }
     }
 
+    override fun resumeAfterSeekPreview() {
+        if (released || backgrounded || _state.value.ended) return
+        // The pause issued at the start of a short drag may still be queued in VLC.
+        runCatching { mediaPlayer.play() }
+    }
+
     override fun stop() {
         if (released) return
         backgrounded = false
