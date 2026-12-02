@@ -197,12 +197,12 @@ class GestureControllerTest {
         val snap = defaultSnapshot(brightness = 0.2f)
 
         ctrl.onDown(150f, 250f, snap)
-        ctrl.onMove(150f, 190f, snap) // +60px up / (500 * 0.6 = 300px) = +0.2 -> 0.4
-        assertEquals(0.4f, cb.lastBrightness, 0.01f)
+        ctrl.onMove(150f, 200f, snap)
+        assertEquals(0.45f, cb.lastBrightness, 0.001f)
 
-        ctrl.onMove(150f, 350f, snap) // down 100px -> 0.2 - 0.333 = -0.133 -> auto (-1f)
+        ctrl.onMove(150f, 300f, snap)
         assertEquals(-1f, cb.lastBrightness, 0.001f)
-        ctrl.onUp(150f, 350f)
+        ctrl.onUp(150f, 300f)
     }
 
     @Test
@@ -218,10 +218,13 @@ class GestureControllerTest {
         assertTrue(cb.lastVolume.isNaN())
 
         // Right zone (x = 800 -> ratio 0.8)
-        ctrl.onDown(800f, 250f, snap)
-        ctrl.onMove(800f, 100f, snap) // +150px / 300px = +0.5 -> 1.4 (140% boost)
-        assertEquals(1.4f, cb.lastVolume, 0.01f)
-        ctrl.onUp(800f, 100f)
+        ctrl.onDown(800f, 300f, snap)
+        ctrl.onMove(800f, 250f, snap)
+        assertEquals(1.15f, cb.lastVolume, 0.001f)
+
+        ctrl.onMove(800f, 50f, snap)
+        assertEquals(2.0f, cb.lastVolume, 0.001f)
+        ctrl.onUp(800f, 50f)
     }
 
     @Test
