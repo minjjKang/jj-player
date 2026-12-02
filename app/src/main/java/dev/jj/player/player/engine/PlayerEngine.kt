@@ -7,6 +7,8 @@ import org.videolan.libvlc.util.VLCVideoLayout
 interface PlayerEngine {
     val state: StateFlow<PlayerState>
     val activeDialog: StateFlow<ActiveVlcDialog?>
+    fun decoderReadyCount(): Long?
+    fun currentPositionMs(): Long
 
     fun attachVideoLayout(layout: VLCVideoLayout)
     fun detachVideoLayout()
@@ -35,6 +37,8 @@ interface PlayerEngine {
     fun pause()
     fun stop()
     fun togglePlayPause()
+    fun pauseForSeekPreview()
+    fun resumeAfterSeekPreview()
 
     fun seekTo(positionMs: Long, fast: Boolean = false)
     fun seekBy(deltaMs: Long)

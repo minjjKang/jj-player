@@ -1052,38 +1052,26 @@ private fun PlayerGestureScreen(
     var isScrubbing by remember(state.uri) { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
-    val displayPosMs = if (isScrubbing) scrubPositionMs else state.positionMs
+    val displayPosMs = if (isScrubbing) scrubPositionMs else activeSeekHud?.targetMs ?: state.positionMs
     val seekScrubber = remember(engine, state.uri) {
         val uri = state.uri
         SeekScrubber(
             scope = scope,
-            getVolumePercent = { engine?.getSoftwareVolume() ?: 100 },
-            setVolumePercent = { pct -> engine?.setSoftwareVolume(pct) },
-            performSeek = { targetMs, fast ->
-                if (engine?.state?.value?.uri == uri) engine?.seekTo(targetMs, fast = fast)
-            },
-            isPlaying = { engine?.state?.value?.isPlaying == true },
-            pausePlayback = { engine?.pause() },
-            resumePlayback = { if (engine?.state?.value?.uri == uri) engine?.play() }
+            decoderReadyCount = { engine?.decoderReadyCount() },
+            pauseForPreview = { engine?.pauseForSeekPreview() },
+            resumeAfterPreview = { if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview() },
+            seekExactly = { targetMs ->
+                if (engine?.state?.value?.uri == uri) engine?.seekTo(targetMs, fast = false)
+            }
         )
-    }
-    DisposableEffect(seekScrubber) {
-        onDispose { seekScrubber.onCancel() }
     }
 
     fun startSeekPreview() {
-        val playback = latestState
-        val codec = playback.videoMeta?.codec
-        val keyframeSeekPreview = playback.diagnostics.modules.decoder == "dav1d" ||
-            codec?.contains("AV1", ignoreCase = true) == true || codec.equals("av01", ignoreCase = true)
-        seekScrubber.onStart(
-            isLocalMedia = engine?.isLocalMedia() == true,
-            keyframesOnly = keyframeSeekPreview
-        )
+        seekScrubber.onStart(isLocalMedia = engine?.isLocalMedia() == true)
     }
 
-    fun finishSeekPreview(targetMs: Long, precision: PrecisionLevel = PrecisionLevel.NORMAL) {
-        seekScrubber.onCommit(targetMs, precision)
+    fun finishSeekPreview(targetMs: Long) {
+        seekScrubber.onCommit(targetMs)
         latestOnSavePlaybackPosition()
     }
 
@@ -1137,7 +1125,7 @@ private fun PlayerGestureScreen(
                 }
 
                 override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) {
-                    seekScrubber.onUpdate(targetMs, precision)
+                    seekScrubber.onUpdate(targetMs)
                 }
 
                 override fun onSeekCommit(targetMs: Long) {
@@ -1187,6 +1175,13 @@ private fun PlayerGestureScreen(
                 }
             }
         )
+    }
+
+    DisposableEffect(gestureController, isLocked, inPipMode) {
+        onDispose {
+            if (gestureController.state == GestureController.State.SEEKING) gestureController.onCancel()
+            seekScrubber.onCancel()
+        }
     }
 
     LaunchedEffect(gestureConfig) {
@@ -1245,8 +1240,8 @@ private fun PlayerGestureScreen(
     fun currentSnapshot(): PlaybackSnapshot {
         val current = engine?.state?.value ?: latestState
         return PlaybackSnapshot(
-            positionMs = current.positionMs,
-            durationMs = current.durationMs,
+            positionMs = engine?.currentPositionMs() ?: current.positionMs,
+            durationMs = if (current.isSeekable) current.durationMs else 0L,
             playbackRate = current.playbackRate,
             brightnessLevel = brightnessController.currentLevel(),
             volumeLevel = volumeController.currentLevel(),
@@ -1301,10 +1296,11 @@ private fun PlayerGestureScreen(
                         doubleTapChainJob?.cancel()
                         longPressJob?.cancel()
 
+                        val downSnapshot = currentSnapshot()
                         gestureController.onDown(
                             x = firstDown.position.x,
                             y = firstDown.position.y,
-                            snapshot = currentSnapshot(),
+                            snapshot = downSnapshot,
                             seekBarWidthPx = seekBarWidthPx.toFloat()
                         )
 
@@ -1314,15 +1310,21 @@ private fun PlayerGestureScreen(
                         }
 
                         var wasPinch = false
+                        var primaryPosition = firstDown.position
                         while (true) {
                             val event = awaitPointerEvent()
+                            event.changes.firstOrNull { it.id == firstDown.id }?.let { primaryPosition = it.position }
                             val activeChanges = event.changes.filter { it.pressed }
                             if (activeChanges.isEmpty()) {
                                 longPressJob?.cancel()
                                 val released = event.changes.lastOrNull()
+                                if (released?.isConsumed == true) {
+                                    gestureController.onCancel()
+                                    break
+                                }
                                 gestureController.onUp(
-                                    x = released?.position?.x ?: firstDown.position.x,
-                                    y = released?.position?.y ?: firstDown.position.y
+                                    x = primaryPosition.x,
+                                    y = primaryPosition.y
                                 )
                                 when (gestureController.state) {
                                     GestureController.State.TAP_CANDIDATE -> {
@@ -1359,7 +1361,7 @@ private fun PlayerGestureScreen(
                                     gestureController.onMove(
                                         x = pointer.position.x,
                                         y = pointer.position.y,
-                                        snapshot = currentSnapshot()
+                                        snapshot = downSnapshot
                                     )
                                     if (prevState == GestureController.State.PENDING &&
                                         gestureController.state != GestureController.State.PENDING
@@ -1450,7 +1452,7 @@ private fun PlayerGestureScreen(
 
                 BottomSeekBarContainer(
                     visible = showSeekBar,
-                    canScrub = showControls,
+                    canScrub = showControls && canJump,
                     onTrackWidthChanged = { seekBarWidthPx = it },
                     displayPosMs = displayPosMs,
                     durationMs = state.durationMs,
@@ -1474,6 +1476,7 @@ private fun PlayerGestureScreen(
                         scrubPositionMs = startTarget
                         scrubPrecision = PrecisionLevel.NORMAL
                         startSeekPreview()
+                        seekScrubber.onUpdate(startTarget)
                     },
                     onScrubMove = { target, precision, precisionChanged ->
                         overlayInteractionTick++
@@ -1482,12 +1485,12 @@ private fun PlayerGestureScreen(
                         if (precisionChanged) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
-                        seekScrubber.onUpdate(target, precision)
+                        seekScrubber.onUpdate(target)
                     },
                     onScrubFinish = { finalTarget ->
                         overlayInteractionTick++
                         isScrubbing = false
-                        finishSeekPreview(finalTarget, scrubPrecision)
+                        finishSeekPreview(finalTarget)
                         scrubPrecision = PrecisionLevel.NORMAL
                     },
                     onScrubCancel = {
@@ -2324,15 +2327,16 @@ private fun PrecisionSeekBar(
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
-                            val active = event.changes.firstOrNull { it.pressed }
-                            if (active == null) {
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!pointer.pressed) {
+                                if (pointer.isConsumed) break
                                 finished = true
-                                latestOnFinish(barController.currentTargetMs)
+                                latestOnFinish(barController.onMove(pointer.position.x, pointer.position.y).targetMs)
                                 break
                             }
-                            val update = barController.onMove(active.position.x, active.position.y)
+                            val update = barController.onMove(pointer.position.x, pointer.position.y)
                             latestOnMove(update.targetMs, update.precision, update.precisionChanged)
-                            active.consume()
+                            pointer.consume()
                         }
                     } finally {
                         if (!finished) {

@@ -47,7 +47,6 @@ class GestureController(
     private var seekBarWidthPx = 1f
     private var startSeekTimeMs = 0L
     private var seekDurationMs = 0L
-    private var currentSeekTargetMs = 0L
     private var hitBoundary = false
     private var toggledOverlayOnFirstTap = false
 
@@ -168,7 +167,7 @@ class GestureController(
             }
 
             State.SEEKING -> {
-                callback.onSeekCommit(currentSeekTargetMs)
+                callback.onSeekCommit(rawSeekTarget(x).coerceIn(0L, seekDurationMs))
                 resetToIdle()
             }
 
@@ -298,9 +297,11 @@ class GestureController(
         triggerHaptic(HapticCue.STEP)
     }
 
+    private fun rawSeekTarget(x: Float): Long =
+        startSeekTimeMs + seekDeltaMs(x - downX, seekBarWidthPx, seekDurationMs, PrecisionLevel.NORMAL)
+
     private fun updateSeek(x: Float) {
-        val deltaMs = seekDeltaMs(x - downX, seekBarWidthPx, seekDurationMs, PrecisionLevel.NORMAL)
-        val rawTarget = startSeekTimeMs + deltaMs
+        val rawTarget = rawSeekTarget(x)
         val clamped = rawTarget.coerceIn(0L, seekDurationMs.coerceAtLeast(0L))
 
         val atBoundary = (rawTarget <= 0L || rawTarget >= seekDurationMs) && seekDurationMs > 0L
@@ -308,10 +309,8 @@ class GestureController(
             triggerHaptic(HapticCue.BOUNDARY)
         }
         hitBoundary = atBoundary
-        currentSeekTargetMs = clamped
-
         callback.onSeekPreview(clamped, PrecisionLevel.NORMAL)
-        callback.onHudChanged(GestureHudState.Seek(startPositionMs = startSeekTimeMs))
+        callback.onHudChanged(GestureHudState.Seek(startSeekTimeMs, clamped))
     }
 
     private fun updateBrightness(y: Float) {
