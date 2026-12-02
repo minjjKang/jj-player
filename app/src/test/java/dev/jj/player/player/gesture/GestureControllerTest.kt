@@ -18,7 +18,7 @@ class GestureControllerTest {
         var lastPreviewMs = -1L
         var lastPreviewPrecision: PrecisionLevel? = null
         var lastCommitMs = -1L
-        var lastCommitAllowsKeyframe = false
+        var lastCancelMs = -1L
         val doubleTapDeltas = mutableListOf<Long>()
         var lastBrightness = Float.NaN
         var lastVolume = Float.NaN
@@ -39,9 +39,11 @@ class GestureControllerTest {
             lastPreviewMs = targetMs
             lastPreviewPrecision = precision
         }
-        override fun onSeekCommit(targetMs: Long, allowKeyframe: Boolean) {
+        override fun onSeekCommit(targetMs: Long) {
             lastCommitMs = targetMs
-            lastCommitAllowsKeyframe = allowKeyframe
+        }
+        override fun onSeekCancel(startPositionMs: Long) {
+            lastCancelMs = startPositionMs
         }
         override fun onDoubleTapSeek(deltaMs: Long) { doubleTapDeltas += deltaMs }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
@@ -100,7 +102,6 @@ class GestureControllerTest {
 
         ctrl.onUp(650f, 80f)
         assertEquals(750_000L, cb.lastCommitMs)
-        assertTrue(cb.lastCommitAllowsKeyframe)
         assertNull(cb.lastHud)
     }
 
@@ -114,8 +115,8 @@ class GestureControllerTest {
         ctrl.onMove(450f, 200f, snap)
         ctrl.onCancel()
 
-        assertEquals(snap.positionMs, cb.lastCommitMs)
-        assertFalse(cb.lastCommitAllowsKeyframe)
+        assertEquals(snap.positionMs, cb.lastCancelMs)
+        assertEquals(-1L, cb.lastCommitMs)
     }
 
     @Test

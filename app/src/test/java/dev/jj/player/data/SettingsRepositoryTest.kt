@@ -47,7 +47,6 @@ class SettingsRepositoryTest {
                 defaultDecoderMode = DecoderMode.HW_PLUS.name,
                 deblockingLevel = 99,
                 maxBoostPercent = 250,
-                seekPreviewMode = SeekPreviewMode.REAL_TIME,
                 doubleTapSeekSeconds = 15,
                 videoOutputMode = VideoOutputMode.OPENGL.name,
                 resumeMode = ResumeMode.ALWAYS,
@@ -59,7 +58,6 @@ class SettingsRepositoryTest {
         assertEquals(DecoderMode.HW_PLUS.name, current.defaultDecoderMode)
         assertEquals(4, current.deblockingLevel)
         assertEquals(200, current.maxBoostPercent)
-        assertEquals(SeekPreviewMode.REAL_TIME, current.seekPreviewMode)
         assertEquals(15, current.doubleTapSeekSeconds)
         assertEquals(ResumeMode.ALWAYS, current.resumeMode)
 
@@ -70,7 +68,6 @@ class SettingsRepositoryTest {
         val exported = repo.exportJson()
         repo.resetToDefaults()
         assertEquals(ResumeMode.ASK, repo.current().resumeMode)
-        assertEquals(SeekPreviewMode.THUMBNAIL, repo.current().seekPreviewMode)
         assertEquals(false, repo.current().pipPromptAnswered)
         assertEquals(false, repo.current().autoEnterPip)
         assertEquals(listOf("FIT", "FILL", "STRETCH"), AspectMode.entries.map { it.name })
@@ -83,7 +80,6 @@ class SettingsRepositoryTest {
         assertTrue(legacyImport.isSuccess)
         assertEquals(AspectMode.FIT.name, repo.current().defaultAspectMode)
         assertFalse(repo.exportJson().contains("seekRangeSeconds"))
-        assertEquals(SeekPreviewMode.THUMBNAIL, repo.current().seekPreviewMode)
         assertEquals("LegacyUA", repo.current().userAgent)
         assertEquals(false, repo.current().pipPromptAnswered)
 
@@ -91,7 +87,16 @@ class SettingsRepositoryTest {
         assertTrue(imported.isSuccess)
         assertEquals("JJPlayerTest/1.0", repo.current().userAgent)
         assertEquals(ResumeMode.ALWAYS, repo.current().resumeMode)
-        assertEquals(SeekPreviewMode.REAL_TIME, repo.current().seekPreviewMode)
+    }
+
+    @Test
+    fun `imports backups with retired preview modes and retains their other settings`() = runBlocking {
+        for (mode in listOf("THUMBNAIL", "REAL_TIME")) {
+            val imported = repo.importJson("""{"seekPreviewMode":"$mode","doubleTapSeekSeconds":20}""")
+            assertTrue(imported.isSuccess)
+            assertEquals(20, repo.current().doubleTapSeekSeconds)
+            assertFalse(repo.exportJson().contains("seekPreviewMode"))
+        }
     }
 
     @Test
