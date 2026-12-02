@@ -1,5 +1,6 @@
 #include <android/log.h>
 #include <dlfcn.h>
+#include <inttypes.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // Public LibVLC 3 logging ABI. Resolve it from the same library the AAR loaded.
 typedef struct libvlc_instance_t libvlc_instance_t;
@@ -37,7 +39,15 @@ typedef struct {
     jlong firstPictureCount;
     jlong decoderReadyCount;
     char chroma[5];
+    int64_t mp4_read_failure_ms;
 } Diagnostics;
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 static void capture(Diagnostics *data, const libvlc_log_t *ctx,
                     const char *format, va_list args)
@@ -109,6 +119,18 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
                    const char *format, va_list args)
 {
     Diagnostics *data = opaque;
+    const char *type = NULL;
+    // The packaged LibVLC can report this MP4 warning under the "libvlc" module.
+    const int mp4_sample_read = level == VLC_WARNING &&
+        strcmp(format, "track[0x%x] will be disabled (eof?): Failed to read %d bytes sample at %" PRIu64) == 0;
+    if (mp4_sample_read || level >= data->minimum_log_level)
+        data->get_object(ctx, &type, NULL, NULL);
+    if (mp4_sample_read && type != NULL && strcmp(type, "demux") == 0) {
+        pthread_mutex_lock(&data->lock);
+        data->mp4_read_failure_ms = monotonic_ms();
+        pthread_mutex_unlock(&data->lock);
+    }
+
     if (level == VLC_DEBUG) {
         va_list copy;
         va_copy(copy, args);
@@ -118,9 +140,7 @@ static void on_log(void *opaque, int level, const libvlc_log_t *ctx,
 
     if (level >= data->minimum_log_level) {
         const char *module = NULL;
-        const char *type = NULL;
         data->get_context(ctx, &module, NULL, NULL);
-        data->get_object(ctx, &type, NULL, NULL);
         char message[2048];
         vsnprintf(message, sizeof(message), format, args);
         int priority = level == VLC_DEBUG ? ANDROID_LOG_DEBUG
@@ -222,6 +242,19 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeDecoderReadyCount(
     return count;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_dev_jj_player_player_engine_VlcDiagnostics_nativeHasRecentMp4ReadFailure(
+        JNIEnv *env, jobject self, jlong handle, jlong max_age_ms)
+{
+    (void)env;
+    (void)self;
+    Diagnostics *data = (Diagnostics *)(uintptr_t)handle;
+    pthread_mutex_lock(&data->lock);
+    int64_t failure_ms = data->mp4_read_failure_ms;
+    pthread_mutex_unlock(&data->lock);
+    return failure_ms != 0 && monotonic_ms() - failure_ms <= max_age_ms;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_jj_player_player_engine_VlcDiagnostics_nativeReset(
         JNIEnv *env, jobject self, jlong handle)
@@ -233,6 +266,7 @@ Java_dev_jj_player_player_engine_VlcDiagnostics_nativeReset(
     data->decoder = (Module){0};
     data->output = (Module){0};
     data->chroma[0] = '\0';
+    data->mp4_read_failure_ms = 0;
     pthread_mutex_unlock(&data->lock);
 }
 

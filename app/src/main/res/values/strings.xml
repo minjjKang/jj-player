@@ -79,6 +79,9 @@
     <string name="invalid_url_toast">올바른 URL을 입력하세요</string>
     <string name="invalid_intent_toast">재생할 수 있는 영상 경로가 없습니다</string>
     <string name="playback_error_title">재생 오류</string>
+    <string name="network_playback_reconnecting">네트워크 재연결 중… (%1$d/%2$d)</string>
+    <string name="network_playback_read_error">네트워크 영상 데이터를 읽을 수 없습니다. 다시 시도해 주세요.</string>
+    <string name="loopback_playback_read_error">영상을 제공하는 앱에서 데이터를 읽을 수 없습니다. 원래 앱에서 영상을 다시 열어 주세요.</string>
     <string name="crash_log_title">로컬 크래시 로그</string>
     <string name="crash_log_empty">저장된 크래시 로그가 없습니다.</string>
     <string name="crash_log_dialog_title">로컬 크래시 로그</string>

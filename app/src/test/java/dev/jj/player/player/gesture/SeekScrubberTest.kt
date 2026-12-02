@@ -1,6 +1,7 @@
 package dev.jj.player.player.gesture
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -22,7 +23,7 @@ class SeekScrubberTest {
     }
 
     @Test
-    fun `moving a separate preview commits only the final position to playback`() = runBlocking {
+    fun `a held network preview seeks playback only on release`() = runBlocking {
         val events = mutableListOf<String>()
         val scrubber = SeekScrubber(
             scope = this,
@@ -39,6 +40,8 @@ class SeekScrubberTest {
         scrubber.onUpdate(9000L)
         scrubber.onUpdate(8000L)
         scrubber.onUpdate(8000L)
+        delay(160L)
+        assertEquals(listOf("preview 9000", "preview 8000"), events)
         scrubber.onCommit(7900L)
         assertEquals(listOf("preview 9000", "preview 8000", "seek 7900", "resume"), events)
     }
@@ -62,7 +65,7 @@ class SeekScrubberTest {
     fun `failed preview falls back immediately and cancel restores the starting position`() = runBlocking {
         val seeks = mutableListOf<Long>()
         val scrubber = SeekScrubber(this, {}, {}, seeks::add, showIndependentPreview = { it < 5000L })
-        scrubber.onStart(false)
+        scrubber.onStart(true)
         scrubber.onUpdate(4000L)
         scrubber.onUpdate(6000L)
         assertEquals(listOf(6000L), seeks)
@@ -86,7 +89,9 @@ class SeekScrubberTest {
             scrubber.onUpdate(20_000L)
             scrubber.onCommit(21_000L)
             scrubber.onCancel()
-            assertEquals(listOf("pause", "seek 10000", "seek 21000", "resume"), events)
+            val expected = if (local) listOf("pause", "seek 10000", "seek 21000", "resume")
+                else listOf("pause", "seek 21000", "resume")
+            assertEquals(expected, events)
         }
     }
 

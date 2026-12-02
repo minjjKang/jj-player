@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import dev.jj.player.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,8 +67,19 @@ class VlcPlayerEngine(
     private var savedVideoTrackId: Int? = null
     private var pauseOncePlaying = false
     private var resumeAfterScrub = false
-    private var networkReconnectAttempts = 0
-    private var lastReconnectPosMs = -1L
+    private val networkRecovery = NetworkReadRecovery()
+    private val loopbackSeekScheduler = LoopbackSeekScheduler(
+        seekTimeoutMs = maxOf(1_000L, config.networkCachingMs + 500L),
+        bufferingTimeoutMs = maxOf(5_000L, config.networkCachingMs + 2_000L),
+        seek = { positionMs -> performSeek(positionMs, fast = false) },
+        isPaused = { mediaPlayer.playerState == IMedia.State.Paused },
+        postTimeout = { callback, delayMs -> mainHandler.postDelayed(callback, delayMs) },
+        cancelTimeout = { mainHandler.removeCallbacks(it) }
+    )
+    private var pendingReopen: Runnable? = null
+    private var inputTerminated = false
+    private var hasPlayedCurrentInput = false
+    private var recoveringNetworkInput = false
     private var selectedVideoTrack = -1
     private var diagnosticsStableAfterMs = 0L
     private val diagnosticTick = object : Runnable {
@@ -112,6 +124,7 @@ class VlcPlayerEngine(
     }
 
     override fun detachVideoLayout() {
+        loopbackSeekScheduler.clear()
         if (attachedToViews) {
             runCatching { mediaPlayer.detachViews() }
             attachedToViews = false
@@ -139,6 +152,8 @@ class VlcPlayerEngine(
             detachVideoLayout()
         } else {
             pauseOncePlaying = false
+            cancelPendingReopen()
+            inputTerminated = true
             runCatching { mediaPlayer.stop() }
             stopDiagnostics(clearModules = true)
             closeCurrentPfd()
@@ -146,6 +161,7 @@ class VlcPlayerEngine(
             _state.update {
                 it.copy(
                     isPlaying = false,
+                    isSeekable = false,
                     positionMs = backgroundResumePositionMs,
                     ended = false
                 )
@@ -189,7 +205,8 @@ class VlcPlayerEngine(
     private fun reopenCurrent(
         decoderMode: DecoderMode,
         resumePosMs: Long,
-        fallbackNotice: String?
+        fallbackNotice: String?,
+        recoveringNetwork: Boolean = false
     ) {
         val current = _state.value
         val uri = current.uri ?: return
@@ -209,7 +226,8 @@ class VlcPlayerEngine(
             externalSubtitleUri = current.externalSubtitleUri,
             httpUserAgent = pendingHttpUserAgent,
             httpReferer = pendingHttpReferer,
-            fallbackNotice = fallbackNotice
+            fallbackNotice = fallbackNotice,
+            recoveringNetwork = recoveringNetwork
         )
     }
 
@@ -232,8 +250,7 @@ class VlcPlayerEngine(
     ) {
         selectFirstExternalSubtitle = selectFirstSubtitle
         swFallbackAttemptedForCurrentOpen = false
-        networkReconnectAttempts = 0
-        lastReconnectPosMs = -1L
+        networkRecovery.reset()
         pauseOncePlaying = false
         openInternal(
             uri = uri,
@@ -269,12 +286,21 @@ class VlcPlayerEngine(
         externalSubtitleUri: Uri?,
         httpUserAgent: String?,
         httpReferer: String?,
-        fallbackNotice: String?
+        fallbackNotice: String?,
+        recoveringNetwork: Boolean = false
     ) {
         if (released) return
-        backgrounded = false
         resumeAfterScrub = false
+        loopbackSeekScheduler.clear()
+        cancelPendingReopen()
+        if (!recoveringNetwork) backgrounded = false
         runCatching { mediaPlayer.stop() }
+        // LibVLC queues its Java callbacks on the main thread. Discard events from the old input.
+        mediaPlayer.setEventListener(this)
+        dialogHandler.resetInteractivePromptHistory()
+        inputTerminated = false
+        hasPlayedCurrentInput = false
+        recoveringNetworkInput = recoveringNetwork
         closeCurrentPfd()
         mainHandler.removeCallbacks(diagnosticTick)
         vlcDiagnostics.reset()
@@ -299,9 +325,9 @@ class VlcPlayerEngine(
                 uri = uri,
                 title = title,
                 isPlaying = false,
+                isSeekable = false,
                 bufferingPct = 0f,
                 positionMs = initialPositionMs,
-                isSeekable = false,
                 durationMs = 0L,
                 playbackRate = playbackRate,
                 requestedDecoderMode = decoderMode,
@@ -322,7 +348,12 @@ class VlcPlayerEngine(
         }
 
         val media = createMedia(uri) ?: run {
-            _state.update { it.copy(errorMessage = "URI를 열 수 없습니다: $uri") }
+            if (recoveringNetwork) {
+                inputTerminated = true
+                reconnectAfterReadFailure()
+            } else {
+                _state.update { it.copy(errorMessage = "URI를 열 수 없습니다: $uri") }
+            }
             return
         }
 
@@ -337,7 +368,7 @@ class VlcPlayerEngine(
         ) {
             media.addOption(":dav1d-thread-frames=$LOCAL_DAV1D_THREADS")
         }
-        if (initialPositionMs > 0L && isLocalMedia()) {
+        if (initialPositionMs > 0L && (isLocalMedia() || (recoveringNetwork && isHttpMedia()))) {
             // Let VLC queue the seek during input initialization, before the Playing event.
             media.addOption(":start-time=${initialPositionMs / 1_000.0}")
             media.addOption(":no-input-fast-seek")
@@ -387,7 +418,11 @@ class VlcPlayerEngine(
 
     override fun play() {
         resumeAfterScrub = false
-        if (released) return
+        if (released || pendingReopen != null) return
+        if (inputTerminated && recoveringNetworkInput && !_state.value.ended) {
+            retryCurrent()
+            return
+        }
         runCatching {
             val playerState = mediaPlayer.playerState
             val stoppedOrEnded = playerState == IMedia.State.Stopped ||
@@ -396,6 +431,13 @@ class VlcPlayerEngine(
                 // A new input would reuse the previous media's start-time option.
                 reopenCurrent(currentDecoderMode, resumePosMs = 0L, fallbackNotice = null)
             } else if (!mediaPlayer.isPlaying) {
+                if (inputTerminated) {
+                    inputTerminated = false
+                    hasPlayedCurrentInput = false
+                    mediaPlayer.setEventListener(this)
+                    dialogHandler.resetInteractivePromptHistory()
+                    vlcDiagnostics.reset()
+                }
                 mediaPlayer.play()
             }
         }
@@ -428,11 +470,14 @@ class VlcPlayerEngine(
     override fun stop() {
         resumeAfterScrub = false
         if (released) return
+        loopbackSeekScheduler.clear()
         backgrounded = false
+        cancelPendingReopen()
+        inputTerminated = true
         runCatching { mediaPlayer.stop() }
         stopDiagnostics(clearModules = true)
         closeCurrentPfd()
-        _state.update { it.copy(isPlaying = false) }
+        _state.update { it.copy(isPlaying = false, isSeekable = false) }
     }
 
     override fun togglePlayPause() {
@@ -441,13 +486,25 @@ class VlcPlayerEngine(
     }
 
     override fun seekTo(positionMs: Long, fast: Boolean) {
-        if (released) return
-        if (!runCatching { mediaPlayer.hasMedia() }.getOrDefault(false)) return
+        if (!released && !inputTerminated && isLoopbackHttpMedia()) {
+            loopbackSeekScheduler.request(clampSeekPosition(positionMs))
+        } else {
+            performSeek(positionMs, fast)
+        }
+    }
+
+    private fun clampSeekPosition(positionMs: Long): Long {
         val duration = _state.value.durationMs
-        val clamped = positionMs.coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
+        return positionMs.coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
+    }
+
+    private fun performSeek(positionMs: Long, fast: Boolean): Boolean {
+        if (released || !runCatching { mediaPlayer.isSeekable }.getOrDefault(false)) return false
+        val clamped = clampSeekPosition(positionMs)
         val startedNs = if (fast) SystemClock.elapsedRealtimeNanos() else 0L
-        val seekOk = runCatching { mediaPlayer.setTime(clamped, fast) }.isSuccess
-        if (!seekOk) return
+        val seekOk = runCatching { mediaPlayer.setTime(clamped, fast) >= 0L }.getOrDefault(false)
+        if (!seekOk) return false
+        networkRecovery.onSeek(clamped)
         resetDiagnosticWindow()
         val latency = if (fast) (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000L else _state.value.fastSeekLatencyMs
         _state.update {
@@ -456,10 +513,12 @@ class VlcPlayerEngine(
                 fastSeekLatencyMs = latency
             )
         }
+        return true
     }
 
     override fun seekBy(deltaMs: Long) {
-        seekTo(_state.value.positionMs + deltaMs, fast = false)
+        val base = loopbackSeekScheduler.requestedPositionMs ?: _state.value.positionMs
+        seekTo(base + deltaMs, fast = false)
     }
 
     override fun stepNextFrameApprox() {
@@ -518,6 +577,79 @@ class VlcPlayerEngine(
         return scheme == "file" || scheme == "content"
     }
 
+    private fun isHttpMedia(): Boolean {
+        val scheme = _state.value.uri?.scheme
+        return scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
+    }
+
+    private fun isLoopbackHttpMedia(): Boolean =
+        isHttpMedia() && NetworkReadRecovery.isLoopbackHost(_state.value.uri?.host)
+
+    private fun hasRecentHttpSampleFailure(): Boolean = isHttpMedia() &&
+        vlcDiagnostics.hasRecentMp4ReadFailure(maxOf(5_000L, config.networkCachingMs + 2_000L))
+
+    private fun shouldReconnectAfterStartupFailure(current: PlayerState): Boolean =
+        NetworkReadRecovery.shouldReconnectAfterStartupFailure(
+            isHttp = isHttpMedia(),
+            host = current.uri?.host,
+            hasPlayed = hasPlayedCurrentInput,
+            durationMs = current.durationMs,
+            interactivePromptShown = dialogHandler.interactivePromptShown
+        )
+
+    private fun postReopen(delayMs: Long, reopen: () -> Unit) {
+        val action = Runnable {
+            pendingReopen = null
+            if (!released) reopen()
+        }
+        pendingReopen = action
+        mainHandler.postDelayed(action, delayMs)
+    }
+
+    private fun cancelPendingReopen() {
+        val action = pendingReopen ?: return
+        mainHandler.removeCallbacks(action)
+        pendingReopen = null
+        clearFallbackNotice()
+    }
+
+    private fun reconnectAfterReadFailure() {
+        val current = _state.value
+        val resumePosition = networkRecovery.resumePosition(current.positionMs, current.durationMs)
+        val attempt = networkRecovery.nextAttempt(resumePosition)
+        val isHttp = isHttpMedia()
+        val isLoopbackHttp = isLoopbackHttpMedia()
+        recoveringNetworkInput = isHttp
+        dialogHandler.clearError()
+        if (attempt == null) {
+            val message = if (isLoopbackHttp) {
+                R.string.loopback_playback_read_error
+            } else {
+                R.string.network_playback_read_error
+            }
+            _state.update {
+                it.copy(
+                    positionMs = resumePosition,
+                    fallbackNotice = null,
+                    errorMessage = appContext.getString(message)
+                )
+            }
+            return
+        }
+        postReopen(attempt.delayMs(isLoopbackHttp)) {
+            reopenCurrent(
+                decoderMode = currentDecoderMode,
+                resumePosMs = attempt.positionMs,
+                fallbackNotice = null,
+                recoveringNetwork = isHttp
+            )
+        }
+        val notice = appContext.getString(
+            R.string.network_playback_reconnecting, attempt.number, NetworkReadRecovery.MAX_ATTEMPTS
+        )
+        _state.update { it.copy(positionMs = resumePosition, fallbackNotice = notice) }
+    }
+
     override fun selectAudioTrack(trackId: Int) {
         pendingAudioTrackId = null
         mediaPlayer.audioTrack = trackId
@@ -568,11 +700,15 @@ class VlcPlayerEngine(
 
     override fun retryCurrent() {
         if (released || _state.value.uri == null) return
-        networkReconnectAttempts = 0
-        lastReconnectPosMs = -1L
+        val recoveringNetwork = recoveringNetworkInput
         val pos = _state.value.positionMs
-        _state.update { it.copy(errorMessage = null) }
-        reopenCurrent(decoderMode = currentDecoderMode, resumePosMs = pos, fallbackNotice = null)
+        if (recoveringNetwork) networkRecovery.startManualRetry(pos) else networkRecovery.reset()
+        reopenCurrent(
+            decoderMode = currentDecoderMode,
+            resumePosMs = pos,
+            fallbackNotice = null,
+            recoveringNetwork = recoveringNetwork
+        )
     }
 
     override fun submitLoginDialog(username: String, password: String, store: Boolean) {
@@ -590,6 +726,7 @@ class VlcPlayerEngine(
     override fun release() {
         if (released) return
         released = true
+        cancelPendingReopen()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { mediaPlayer.setEventListener(null) }
         detachVideoLayout()
@@ -723,7 +860,7 @@ class VlcPlayerEngine(
     }
 
     override fun onEvent(event: MediaPlayer.Event) {
-        if (released) return
+        if (released || inputTerminated) return
         when (event.type) {
             MediaPlayer.Event.Opening -> {
                 _state.update { it.copy(bufferingPct = 0f, ended = false) }
@@ -731,13 +868,22 @@ class VlcPlayerEngine(
             MediaPlayer.Event.Buffering -> {
                 if (_state.value.bufferingPct >= 100f && event.buffering < 100f) resetDiagnosticWindow()
                 _state.update { it.copy(bufferingPct = event.buffering) }
+                loopbackSeekScheduler.onBuffering(event.buffering)
             }
             MediaPlayer.Event.Playing -> {
+                hasPlayedCurrentInput = true
                 val length = mediaPlayer.length.coerceAtLeast(0L)
+                val seekable = mediaPlayer.isSeekable
                 if (pendingSeekMs > 0L) {
                     val target = pendingSeekMs
                     pendingSeekMs = 0L
-                    mediaPlayer.setTime(target, false)
+                    if (seekable) {
+                        if (isLoopbackHttpMedia()) {
+                            loopbackSeekScheduler.request(target)
+                        } else {
+                            mediaPlayer.setTime(target, false)
+                        }
+                    }
                 }
                 if (pendingSpuDelayUs != 0L) {
                     mediaPlayer.setSpuDelay(pendingSpuDelayUs)
@@ -745,12 +891,15 @@ class VlcPlayerEngine(
                 if (pendingAudioDelayUs != 0L) {
                     mediaPlayer.setAudioDelay(pendingAudioDelayUs)
                 }
+                if (backgrounded && backgroundKeepAudio) {
+                    runCatching { mediaPlayer.videoTrack = -1 }
+                }
                 _state.update {
                     it.copy(
                         isPlaying = true,
+                        isSeekable = seekable,
                         bufferingPct = 100f,
                         durationMs = length,
-                        isSeekable = mediaPlayer.isSeekable,
                         ended = false
                     )
                 }
@@ -768,76 +917,70 @@ class VlcPlayerEngine(
             MediaPlayer.Event.Paused -> {
                 stopDiagnostics(clearModules = false)
                 _state.update { it.copy(isPlaying = false) }
+                loopbackSeekScheduler.onPaused()
             }
             MediaPlayer.Event.Stopped -> {
+                loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
-                _state.update { it.copy(isPlaying = false) }
+                _state.update { it.copy(isPlaying = false, isSeekable = false) }
             }
             MediaPlayer.Event.EndReached -> {
                 resumeAfterScrub = false
+                inputTerminated = true
+                loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
+                _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if (!isLocalMedia() && isPrematureEof(current.positionMs, current.durationMs) && current.uri != null) {
-                    if (networkReconnectAttempts < MAX_NETWORK_RECONNECT_ATTEMPTS) {
-                        networkReconnectAttempts += 1
-                        val attempt = networkReconnectAttempts
-                        val resumePos = current.positionMs
-                        lastReconnectPosMs = resumePos
-                        _state.update { it.copy(isPlaying = false, ended = false) }
-                        mainHandler.postDelayed({
-                            if (!released && _state.value.uri == current.uri) {
-                                reopenCurrent(
-                                    decoderMode = currentDecoderMode,
-                                    resumePosMs = resumePos,
-                                    fallbackNotice = "네트워크 재연결 중... ($attempt/$MAX_NETWORK_RECONNECT_ATTEMPTS)"
-                                )
-                            }
-                        }, RECONNECT_DELAY_MS)
-                    } else {
-                        _state.update {
-                            it.copy(
-                                isPlaying = false,
-                                ended = false,
-                                errorMessage = "네트워크 연결이 끊어졌습니다. 다시 시도해 주세요."
-                            )
-                        }
-                    }
+                val unexpectedEnd = NetworkReadRecovery.shouldReconnectOnEnd(
+                    isNetwork = current.uri != null && !isLocalMedia(),
+                    recentHttpSampleFailure = hasRecentHttpSampleFailure(),
+                    interruptedReopen = recoveringNetworkInput && !hasPlayedCurrentInput,
+                    positionMs = current.positionMs,
+                    durationMs = current.durationMs
+                )
+                if (unexpectedEnd || shouldReconnectAfterStartupFailure(current)) {
+                    reconnectAfterReadFailure()
                 } else {
-                    _state.update { it.copy(isPlaying = false, ended = true) }
+                    networkRecovery.reset()
+                    recoveringNetworkInput = false
+                    _state.update { it.copy(ended = true) }
                 }
             }
             MediaPlayer.Event.TimeChanged -> {
                 val pos = event.timeChanged.coerceAtLeast(0L)
-                if (networkReconnectAttempts > 0 && lastReconnectPosMs >= 0L && pos - lastReconnectPosMs >= 5_000L) {
-                    networkReconnectAttempts = 0
-                    lastReconnectPosMs = -1L
-                }
+                networkRecovery.onPlaybackTime(pos)
+                if (hasPlayedCurrentInput && !networkRecovery.inProgress) recoveringNetworkInput = false
                 _state.update { it.copy(positionMs = pos) }
-            }
-            MediaPlayer.Event.SeekableChanged -> {
-                _state.update { it.copy(isSeekable = mediaPlayer.isSeekable) }
             }
             MediaPlayer.Event.LengthChanged -> {
                 _state.update { it.copy(durationMs = event.lengthChanged.coerceAtLeast(0L)) }
+            }
+            MediaPlayer.Event.SeekableChanged -> {
+                _state.update { it.copy(isSeekable = event.seekable) }
             }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
                 refreshTracks()
             }
             MediaPlayer.Event.EncounteredError -> {
                 resumeAfterScrub = false
+                inputTerminated = true
+                loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
+                _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {
+                if ((recoveringNetworkInput && !hasPlayedCurrentInput) ||
+                    hasRecentHttpSampleFailure() || shouldReconnectAfterStartupFailure(current)
+                ) {
+                    reconnectAfterReadFailure()
+                } else if (currentDecoderMode != DecoderMode.SW && !swFallbackAttemptedForCurrentOpen && current.uri != null) {
                     swFallbackAttemptedForCurrentOpen = true
                     // libVLC forbids synchronous stop/re-open inside its native event callback.
-                    mainHandler.post {
-                        if (!released && _state.value.uri == current.uri) {
-                            reopenCurrent(
-                                decoderMode = DecoderMode.SW,
-                                resumePosMs = current.positionMs,
-                                fallbackNotice = "HW 디코더 실패 → SW로 전환됨"
-                            )
-                        }
+                    postReopen(0L) {
+                        reopenCurrent(
+                            decoderMode = DecoderMode.SW,
+                            resumePosMs = current.positionMs,
+                            fallbackNotice = "HW 디코더 실패 → SW로 전환됨"
+                        )
                     }
                 } else {
                     _state.update {
@@ -850,14 +993,7 @@ class VlcPlayerEngine(
             }
         }
     }
-
     companion object {
         private const val LOCAL_DAV1D_THREADS = 4
-        private const val MAX_NETWORK_RECONNECT_ATTEMPTS = 3
-        private const val RECONNECT_DELAY_MS = 600L
-
-        fun isPrematureEof(positionMs: Long, durationMs: Long): Boolean {
-            return durationMs > 10_000L && positionMs > 0L && (durationMs - positionMs) > 5_000L
-        }
     }
 }

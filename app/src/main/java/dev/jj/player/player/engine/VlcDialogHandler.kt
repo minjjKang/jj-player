@@ -34,6 +34,10 @@ class VlcDialogHandler : Dialog.Callbacks {
     private val _activeDialog = MutableStateFlow<ActiveVlcDialog?>(null)
     val activeDialog: StateFlow<ActiveVlcDialog?> = _activeDialog.asStateFlow()
 
+    // An input may reach EOF after its authentication prompt has been dismissed.
+    internal var interactivePromptShown = false
+        private set
+
     override fun onDisplay(dialog: Dialog.ErrorMessage) {
         _activeDialog.value = ActiveVlcDialog.Error(
             title = dialog.title ?: "Error",
@@ -42,6 +46,7 @@ class VlcDialogHandler : Dialog.Callbacks {
     }
 
     override fun onDisplay(dialog: Dialog.LoginDialog) {
+        interactivePromptShown = true
         _activeDialog.value = ActiveVlcDialog.Login(
             dialog = dialog,
             title = dialog.title ?: "Login",
@@ -52,6 +57,7 @@ class VlcDialogHandler : Dialog.Callbacks {
     }
 
     override fun onDisplay(dialog: Dialog.QuestionDialog) {
+        interactivePromptShown = true
         _activeDialog.value = ActiveVlcDialog.Question(
             dialog = dialog,
             title = dialog.title ?: "Question",
@@ -80,6 +86,14 @@ class VlcDialogHandler : Dialog.Callbacks {
 
     override fun onProgressUpdate(dialog: Dialog.ProgressDialog) {
         // No-op in MVP.
+    }
+
+    fun clearError() {
+        if (_activeDialog.value is ActiveVlcDialog.Error) _activeDialog.value = null
+    }
+
+    internal fun resetInteractivePromptHistory() {
+        interactivePromptShown = false
     }
 
     fun dismissCurrent() {
