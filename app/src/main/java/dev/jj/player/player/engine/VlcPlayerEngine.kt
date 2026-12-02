@@ -330,6 +330,13 @@ class VlcPlayerEngine(
         if (uri.scheme == "file" && config.extraOptions.isBlank()) {
             media.addOption(":file-caching=100")
         }
+        // Limit dav1d's decode queue and leave CPU time for audio and output during preroll.
+        // An explicit thread count (including auto in the advanced options) takes precedence.
+        if (isLocalMedia() && Runtime.getRuntime().availableProcessors() > LOCAL_DAV1D_THREADS &&
+            vlcOptions.none { it.substringBefore('=') == "--dav1d-thread-frames" }
+        ) {
+            media.addOption(":dav1d-thread-frames=$LOCAL_DAV1D_THREADS")
+        }
         if (initialPositionMs > 0L && isLocalMedia()) {
             // Let VLC queue the seek during input initialization, before the Playing event.
             media.addOption(":start-time=${initialPositionMs / 1_000.0}")
@@ -845,6 +852,7 @@ class VlcPlayerEngine(
     }
 
     companion object {
+        private const val LOCAL_DAV1D_THREADS = 4
         private const val MAX_NETWORK_RECONNECT_ATTEMPTS = 3
         private const val RECONNECT_DELAY_MS = 600L
 
