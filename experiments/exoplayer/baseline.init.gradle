@@ -1,0 +1,7 @@
+allprojects {
+    plugins.withId("com.android.application") {
+        androidComponents.finalizeDsl { dsl ->
+            dsl.buildTypes.debug.applicationIdSuffix = ".vlcab"
+        }
+    }
+}
