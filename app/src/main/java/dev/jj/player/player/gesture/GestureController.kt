@@ -308,7 +308,7 @@ class GestureController(
     }
 
     private fun rawSeekTarget(x: Float): Long =
-        startSeekTimeMs + seekDeltaMs(x - downX, seekBarWidthPx, seekDurationMs, PrecisionLevel.NORMAL)
+        startSeekTimeMs + seekDeltaMs(x - downX, seekBarWidthPx, seekDurationMs, config.swipeSeekRatio.multiplier)
 
     private fun updateSeek(x: Float) {
         val rawTarget = rawSeekTarget(x)

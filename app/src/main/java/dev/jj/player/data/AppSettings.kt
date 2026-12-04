@@ -6,6 +6,7 @@ import dev.jj.player.player.engine.OrientationMode
 import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.player.engine.VlcEngineConfig
 import dev.jj.player.player.gesture.GestureConfig
+import dev.jj.player.player.gesture.SwipeSeekRatio
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -43,6 +44,7 @@ data class AppSettings(
 
     // Gesture
     val enableSwipeSeek: Boolean = true,
+    val swipeSeekRatio: SwipeSeekRatio = SwipeSeekRatio.ONE_TO_ONE,
     val fastScrubPlayback: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
@@ -110,6 +112,7 @@ data class AppSettings(
         val clean = sanitized()
         return GestureConfig(
             enableSwipeSeek = clean.enableSwipeSeek,
+            swipeSeekRatio = clean.swipeSeekRatio,
             enableBrightness = clean.enableBrightnessGesture,
             enableVolume = clean.enableVolumeGesture,
             enableDoubleTap = clean.enableDoubleTapGesture,

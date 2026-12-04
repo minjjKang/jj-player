@@ -6,8 +6,8 @@ internal fun seekDeltaMs(
     deltaPx: Float,
     barWidthPx: Float,
     durationMs: Long,
-    precision: PrecisionLevel
-): Long = (deltaPx / barWidthPx * durationMs * precision.multiplier).toLong()
+    multiplier: Float
+): Long = (deltaPx / barWidthPx * durationMs * multiplier).toLong()
 
 data class SeekBarDragUpdate(
     val targetMs: Long,
@@ -69,7 +69,7 @@ class SeekBarPrecisionController(
             anchorX = x
             currentPrecision = nextPrecision
         }
-        val deltaMs = seekDeltaMs(x - anchorX, barWidthPx, durationMs, currentPrecision)
+        val deltaMs = seekDeltaMs(x - anchorX, barWidthPx, durationMs, currentPrecision.multiplier)
         val nextTarget = (anchorTimeMs + deltaMs).coerceIn(0L, durationMs)
         currentTargetMs = nextTarget
         return SeekBarDragUpdate(

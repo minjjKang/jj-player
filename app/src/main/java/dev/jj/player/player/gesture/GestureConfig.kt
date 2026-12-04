@@ -1,7 +1,24 @@
 package dev.jj.player.player.gesture
 
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class SwipeSeekRatio(val numerator: Int, val denominator: Int) {
+    ONE_TO_ONE(1, 1),
+    TWO_TO_ONE(2, 1),
+    FOUR_TO_ONE(4, 1),
+    EIGHT_TO_ONE(8, 1),
+    ONE_TO_TWO(1, 2),
+    ONE_TO_FOUR(1, 4),
+    ONE_TO_EIGHT(1, 8);
+
+    val multiplier: Float
+        get() = numerator.toFloat() / denominator
+}
+
 data class GestureConfig(
     val enableSwipeSeek: Boolean = true,
+    val swipeSeekRatio: SwipeSeekRatio = SwipeSeekRatio.ONE_TO_ONE,
     val enableBrightness: Boolean = true,
     val enableVolume: Boolean = true,
     val enableDoubleTap: Boolean = true,

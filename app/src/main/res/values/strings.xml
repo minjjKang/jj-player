@@ -20,7 +20,9 @@
     <string name="settings_category_about">정보</string>
     <string name="settings_category_about_summary">앱 버전 및 미디어 엔진 정보</string>
     <string name="swipe_seek">좌우 스와이프 탐색</string>
-    <string name="swipe_seek_summary">재생바와 같은 감도로 탐색 · 정밀 탐색은 재생바에서 위로 드래그</string>
+    <string name="swipe_seek_summary">영상 화면을 좌우로 밀어 재생 위치 이동</string>
+    <string name="swipe_seek_ratio">재생바 대비 스와이프 탐색 비율</string>
+    <string name="swipe_seek_ratio_value">%1$d:%2$d</string>
     <string name="settings_exported_toast">설정을 JSON으로 내보냈습니다</string>
     <string name="settings_imported_toast">설정을 가져왔습니다</string>
     <string name="settings_import_failed_toast">올바른 설정 JSON 파일이 아닙니다</string>

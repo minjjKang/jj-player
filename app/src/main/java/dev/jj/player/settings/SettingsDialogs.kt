@@ -32,6 +32,7 @@ import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.player.engine.VlcOptionsBuilder
+import dev.jj.player.player.gesture.SwipeSeekRatio
 import java.util.Locale
 
 internal enum class ActiveChoiceDialog {
@@ -40,6 +41,7 @@ internal enum class ActiveChoiceDialog {
     DAV1D_THREADS,
     VIDEO_OUTPUT,
     MAX_BOOST,
+    SWIPE_SEEK_RATIO,
     DOUBLE_TAP_SEC,
     LONG_PRESS_SPEED,
     SUB_ENCODING,
@@ -127,6 +129,16 @@ internal fun SettingsDialogs(
             options = listOf(100, 125, 150, 175, 200).map { it.toString() to "$it%" },
             selected = settings.maxBoostPercent.toString(),
             onSelect = { v -> onUpdate { it.copy(maxBoostPercent = v.toIntOrNull() ?: 200) } },
+            onDismiss = onDismissChoice
+        )
+
+        ActiveChoiceDialog.SWIPE_SEEK_RATIO -> SingleChoiceDialog(
+            title = stringResource(R.string.swipe_seek_ratio),
+            options = SwipeSeekRatio.entries.map {
+                it.name to stringResource(R.string.swipe_seek_ratio_value, it.numerator, it.denominator)
+            },
+            selected = settings.swipeSeekRatio.name,
+            onSelect = { value -> onUpdate { it.copy(swipeSeekRatio = SwipeSeekRatio.valueOf(value)) } },
             onDismiss = onDismissChoice
         )
 

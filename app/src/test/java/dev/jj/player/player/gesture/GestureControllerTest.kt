@@ -163,6 +163,33 @@ class GestureControllerTest {
     }
 
     @Test
+    fun `swipe seek ratios scale both preview and release position relative to the seek bar`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot(posMs = 6_400L, durationMs = 12_800L)
+        val expectedPreviewDeltas = mapOf(
+            SwipeSeekRatio.ONE_TO_ONE to 400L,
+            SwipeSeekRatio.TWO_TO_ONE to 800L,
+            SwipeSeekRatio.FOUR_TO_ONE to 1_600L,
+            SwipeSeekRatio.EIGHT_TO_ONE to 3_200L,
+            SwipeSeekRatio.ONE_TO_TWO to 200L,
+            SwipeSeekRatio.ONE_TO_FOUR to 100L,
+            SwipeSeekRatio.ONE_TO_EIGHT to 50L
+        )
+
+        for ((ratio, deltaMs) in expectedPreviewDeltas) {
+            ctrl.updateConfig(GestureConfig(swipeSeekRatio = ratio))
+            ctrl.onDown(500f, 250f, snap, seekBarWidthPx = 800f)
+            ctrl.onMove(525f, 250f, snap)
+            assertEquals(ratio.name, snap.positionMs + deltaMs, cb.lastPreviewMs)
+            ctrl.onMove(475f, 250f, snap)
+            assertEquals(ratio.name, snap.positionMs - deltaMs, cb.lastPreviewMs)
+            ctrl.onUp(450f, 250f)
+            assertEquals(ratio.name, snap.positionMs - deltaMs * 2, cb.lastCommitMs)
+        }
+    }
+
+    @Test
     fun `single tap toggles overlay immediately and double tap reverts initial toggle`() {
         val cb = RecordingCallback()
         val ctrl = createController(cb)

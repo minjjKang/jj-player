@@ -117,6 +117,15 @@ internal fun GestureSettingsContent(
         checked = settings.enableSwipeSeek,
         onCheckedChange = { v -> onUpdate { it.copy(enableSwipeSeek = v) } }
     )
+    ClickableSettingRow(
+        title = stringResource(R.string.swipe_seek_ratio),
+        summary = stringResource(
+            R.string.swipe_seek_ratio_value,
+            settings.swipeSeekRatio.numerator,
+            settings.swipeSeekRatio.denominator
+        ),
+        onClick = { onChoice(ActiveChoiceDialog.SWIPE_SEEK_RATIO) }
+    )
     SwitchSettingRow(
         title = stringResource(R.string.fast_scrub_playback),
         summary = stringResource(R.string.fast_scrub_playback_summary),

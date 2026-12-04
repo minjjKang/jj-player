@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.VideoOutputMode
+import dev.jj.player.player.gesture.SwipeSeekRatio
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -87,6 +88,22 @@ class SettingsRepositoryTest {
         assertTrue(imported.isSuccess)
         assertEquals("JJPlayerTest/1.0", repo.current().userAgent)
         assertEquals(ResumeMode.ALWAYS, repo.current().resumeMode)
+    }
+
+    @Test
+    fun `persists swipe seek ratio and defaults to one to one for legacy settings`() = runBlocking {
+        repo.update { it.copy(swipeSeekRatio = SwipeSeekRatio.ONE_TO_FOUR) }
+        val exported = repo.exportJson()
+        assertEquals(SwipeSeekRatio.ONE_TO_FOUR, repo.current().toGestureConfig().swipeSeekRatio)
+
+        repo.resetToDefaults()
+        assertEquals(SwipeSeekRatio.ONE_TO_ONE, repo.current().swipeSeekRatio)
+        assertTrue(repo.importJson(exported).isSuccess)
+        assertEquals(SwipeSeekRatio.ONE_TO_FOUR, repo.current().swipeSeekRatio)
+
+        assertTrue(repo.importJson("""{"doubleTapSeekSeconds":20}""").isSuccess)
+        assertEquals(SwipeSeekRatio.ONE_TO_ONE, repo.current().swipeSeekRatio)
+        assertEquals(20, repo.current().doubleTapSeekSeconds)
     }
 
     @Test
