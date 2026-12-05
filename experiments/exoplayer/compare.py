@@ -45,7 +45,7 @@ def sample_cpu(package, pid, codecs):
 
 
 def video_layers(package):
-    return [layer for layer in re.findall(r"\{([^{}]*?SurfaceView\[[^\]]+\]\(BLAST\)#\d+)\b",
+    return [layer for layer in re.findall(r"\{([^{}]*?SurfaceView\[[^\]]+\](?:@\d+)?\(BLAST\)#\d+)\b",
                                            shell("dumpsys", "SurfaceFlinger", "--list"))
             if f"[{package}/" in layer]
 

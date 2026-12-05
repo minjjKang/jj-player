@@ -6,8 +6,8 @@ import time
 from compare import ACTIVITY, CLOCK, PACKAGES, presented, shell, video_layers
 
 
-def wait_until(check, description):
-    deadline = time.monotonic() + 12
+def wait_until(check, description, timeout=12):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if check():
             return
@@ -21,7 +21,7 @@ def open_video(package, uri, software=False):
                        "-a", "android.intent.action.VIEW", "-d", uri, "-t", "video/mp4",
                        "--ez", "from_start", "true", *args).splitlines()[0])
     wait_until(lambda: any(len(presented(layer, marker)) >= 8 for layer in video_layers(package)),
-               "No moving video after opening the input")
+               "No moving video after opening the input", timeout=30)
 
 
 def session_is(package, expected):
