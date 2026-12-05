@@ -310,7 +310,7 @@ class PlayerActivity : ComponentActivity() {
                         frame || engine !== initialEngine || (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
                     }.first { it }
                 }
-                if (initialEngine.firstFrame.value) delay(250)
+                if (initialEngine.firstFrame.value) delay(300)
             }
             pendingControls?.invoke()
         }
@@ -817,9 +817,19 @@ class PlayerActivity : ComponentActivity() {
                                 frame || state.isPlaying || state.errorMessage != null
                             }.first { it }
                         }
+                        if (activeEngine.firstFrame.value) delay(350)
                         startPlaybackServiceIfPending()
                     }
                 } else startPlaybackServiceIfPending()
+            }
+            if (activeEngine is ExoPlayerEngine) {
+                kotlinx.coroutines.withTimeoutOrNull(1_500) {
+                    kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state, engineFlow) { frame, state, engine ->
+                        frame || engine !== activeEngine || state.errorMessage != null
+                    }.first { it }
+                }
+                if (activeEngine.firstFrame.value) delay(250)
+                if (currentRequest !== request || isFinishing) return@launch
             }
             val late = if (restorePreferencesAfterOpen) withContext(Dispatchers.IO) { repository.getState(request.uri) } else null
             if (currentRequest !== request || isFinishing) return@launch

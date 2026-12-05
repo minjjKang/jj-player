@@ -197,6 +197,8 @@ internal class ExoPlayerEngine(
                 val lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     config.codecInfo.capabilities?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) == true
                 if (lowLatency) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                val setPriority = !format.containsKey(MediaFormat.KEY_PRIORITY)
+                if (setPriority) format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 val width = config.format.width
                 val height = config.format.height
                 val caps = config.codecInfo.capabilities?.videoCapabilities
@@ -204,15 +206,15 @@ internal class ExoPlayerEngine(
                     caps.getSupportedFrameRatesFor(width, height).upper.coerceAtMost(120.0).toFloat() else 0f
                 val raiseRate = !format.containsKey(MediaFormat.KEY_OPERATING_RATE) && rate > maxOf(0f, config.format.frameRate)
                 if (raiseRate) format.setFloat(MediaFormat.KEY_OPERATING_RATE, rate)
-                if (!lowLatency && !raiseRate) return@Factory factory.createAdapter(config)
                 try {
                     return@Factory factory.createAdapter(config)
                 } catch (error: RuntimeException) {
                     if (error !is IllegalArgumentException && error !is android.media.MediaCodec.CodecException) throw error
                     Log.w("JJExoPlayback", "Decoder rejected latency hints", error)
                 }
-                if (lowLatency) format.removeKey(MediaFormat.KEY_LOW_LATENCY)
                 if (raiseRate) format.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                if (lowLatency) format.removeKey(MediaFormat.KEY_LOW_LATENCY)
+                if (setPriority) format.removeKey(MediaFormat.KEY_PRIORITY)
                 factory.createAdapter(config)
             }
         }
@@ -573,15 +575,17 @@ internal class ExoPlayerEngine(
         }
         val lead = if (continuing) (step * previewLatencyMs / interval).coerceIn(-3_000, 3_000) else 0L
         val predicted = (target + lead).coerceIn(0, state.value.durationMs)
-        val nearest = keyframes.nearestMs(predicted)
-        val sync = nearest?.takeIf { snap || (!precise && abs(it - predicted) <= 3_000) }
+        val nearest = keyframes.nearestMs(predicted)?.takeIf { abs(it - target) <= 3_500 }
+            ?: keyframes.nearestMs(target)
+        val sync = nearest?.takeIf { snap || (!precise && abs(it - target) <= 3_500) }
         val next = sync ?: target
+        val keepAnchorOnCommit = commit && !precise && !snap && anchor != null && abs(anchor - target) <= 3_500
         val ready = anchor == null || !dragging || commit || presented ||
             (shown == null && decoderReadyCount() != submittedGeneration) ||
             now - submittedAtMs >= (previewLatencyMs * 2).coerceIn(64, 128)
         val keepCurrentFrame = !precise && !snap && !commit && anchor == null &&
             swipeOriginMs?.let { abs(target - it) < abs(target - next) } == true
-        if (ready && next != anchor && !keepCurrentFrame) {
+        if (ready && next != anchor && !keepCurrentFrame && !keepAnchorOnCommit) {
             seekTo(next, fast = !precise && (sync != null || nearest == null))
             anchorMs = next
             submittedAtMs = now
