@@ -132,6 +132,7 @@ import dev.jj.player.settings.SettingsActivity
 import dev.jj.player.player.engine.ActiveVlcDialog
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
+import dev.jj.player.player.engine.ExoPlayerEngine
 import dev.jj.player.player.engine.NetworkReadRecovery
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
@@ -155,10 +156,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
 import kotlin.math.abs
@@ -695,11 +698,26 @@ class PlayerActivity : ComponentActivity() {
             if (currentRequest != request || isFinishing) return@launch
             val binder = serviceBinder ?: return@launch
             val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
-            val activeEngine = binder.engineForNextMedia(settings.toVlcEngineConfig(keystore, filesDir))
+            val supportsExperiment = request.uri.scheme in setOf("content", "file") &&
+                decoderMode == DecoderMode.AUTO && prepared.isEmpty() &&
+                (saved?.spuDelayUs ?: 0L) == 0L && (saved?.audioDelayUs ?: 0L) == 0L &&
+                settings.extraLibVlcOptions.isBlank()
+            val activeEngine = binder.engineForNextMedia(
+                settings.toVlcEngineConfig(keystore, filesDir), supportsExperiment
+            )
             if (engineFlow.value !== activeEngine) {
+                val leavingExo = engineFlow.value is ExoPlayerEngine
                 engineFlow.value = activeEngine
-                attachedLayout?.let { activeEngine.attachVideoLayout(it) }
+                attachedLayout?.let { layout ->
+                    activeEngine.attachVideoLayout(layout)
+                    if (leavingExo && activeEngine !is ExoPlayerEngine && layout.isAttachedToWindow) {
+                        // Give VLC's newly inflated SurfaceViews a traversal before starting the input.
+                        awaitFrame()
+                        yield()
+                    }
+                }
             }
+            if (currentRequest != request || engineFlow.value !== activeEngine || isFinishing) return@launch
             uiPreparedSubtitles = prepared
             val firstSource = prepared.firstOrNull()?.sourceUri
             val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&

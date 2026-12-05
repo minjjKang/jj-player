@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="exo_experiment_limitation">이 기능은 VLC 재생에서 사용할 수 있습니다.</string>
+    <string name="exo_experiment_app_name">JJ Player (ExoPlayer 실험)</string>
     <string name="app_name">JJ Player</string>
     <string name="poc_header">JJ Player</string>
     <string name="settings_title">설정</string>

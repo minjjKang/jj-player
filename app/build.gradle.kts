@@ -9,6 +9,7 @@ plugins {
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
+val enableExoPlayerExperiment = providers.gradleProperty("exoPlayerExperiment").orNull == "true"
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         keystorePropertiesFile.inputStream().use(::load)
@@ -28,6 +29,8 @@ android {
     }
 
     defaultConfig {
+        buildConfigField("boolean", "EXOPLAYER_EXPERIMENT", "false")
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         applicationId = "dev.jj.player"
         minSdk = 26
         targetSdk = 36
@@ -61,6 +64,11 @@ android {
 
     buildTypes {
         debug {
+            if (enableExoPlayerExperiment) {
+                applicationIdSuffix = ".exoexperiment"
+                buildConfigField("boolean", "EXOPLAYER_EXPERIMENT", "true")
+                manifestPlaceholders["appLabel"] = "@string/exo_experiment_app_name"
+            }
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
@@ -100,6 +108,7 @@ dependencies {
     val media3Version = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
 
     implementation(platform("androidx.compose:compose-bom:2025.05.00"))
     implementation("androidx.compose.ui:ui")

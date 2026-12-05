@@ -22,7 +22,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import dev.jj.player.BuildConfig
 import dev.jj.player.data.SettingsRepository
+import dev.jj.player.player.engine.ExoPlayerEngine
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.VlcEngineConfig
@@ -42,8 +44,11 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     inner class LocalBinder : Binder() {
         fun getEngine(): PlayerEngine = engine
 
-        fun engineForNextMedia(config: VlcEngineConfig): PlayerEngine {
-            if (config != currentConfig) recreateEngine(config)
+        fun engineForNextMedia(config: VlcEngineConfig, supportsExperiment: Boolean): PlayerEngine {
+            val useExo = BuildConfig.EXOPLAYER_EXPERIMENT && supportsExperiment
+            if (config != currentConfig || (engine is ExoPlayerEngine) != useExo) {
+                recreateEngine(config, useExo)
+            }
             return engine
         }
     }
@@ -51,7 +56,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private lateinit var engine: VlcPlayerEngine
+    private lateinit var engine: PlayerEngine
     private lateinit var currentConfig: VlcEngineConfig
     private var observerJob: Job? = null
 
@@ -85,7 +90,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         val keystorePath = File(getDir("keystore", Context.MODE_PRIVATE), "file").absolutePath
         val initialSettings = runBlocking { SettingsRepository.getInstance(this@PlaybackService).current() }
         currentConfig = initialSettings.toVlcEngineConfig(keystorePath, filesDir)
-        engine = VlcPlayerEngine(this, currentConfig)
+        engine = createEngine(currentConfig, BuildConfig.EXOPLAYER_EXPERIMENT)
 
         notificationManager = getSystemService(NotificationManager::class.java)
         ensureNotificationChannel()
@@ -128,11 +133,14 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         attachPlaybackObserver()
     }
 
-    private fun recreateEngine(newConfig: VlcEngineConfig) {
+    private fun createEngine(config: VlcEngineConfig, useExo: Boolean): PlayerEngine =
+        if (useExo) ExoPlayerEngine(this, config) else VlcPlayerEngine(this, config)
+
+    private fun recreateEngine(newConfig: VlcEngineConfig, useExo: Boolean) {
         observerJob?.cancel()
         engine.release()
         currentConfig = newConfig
-        engine = VlcPlayerEngine(this, newConfig)
+        engine = createEngine(newConfig, useExo)
         attachPlaybackObserver()
     }
 
