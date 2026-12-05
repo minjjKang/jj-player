@@ -10,15 +10,13 @@ internal object PlaybackEngines {
     val engine = current.asStateFlow()
     private var configuration: VlcEngineConfig? = null
 
-    fun acquire(context: Context, config: VlcEngineConfig, useExo: Boolean, cachedProgressive: Boolean = false): PlayerEngine {
+    fun acquire(context: Context, config: VlcEngineConfig, useExo: Boolean): PlayerEngine {
         val existing = current.value
-        if (existing != null && config == configuration && (existing is ExoPlayerEngine) == useExo &&
-            (existing !is ExoPlayerEngine || existing.cachedProgressive == cachedProgressive)
-        ) return existing
+        if (existing != null && config == configuration && (existing is ExoPlayerEngine) == useExo) return existing
         val volume = existing?.getSoftwareVolume() ?: 100
         existing?.release()
         val app = context.applicationContext
-        val next = if (useExo) ExoPlayerEngine(app, config, cachedProgressive) else {
+        val next = if (useExo) ExoPlayerEngine(app, config) else {
             val keystore = config.keystorePath ?: app.getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
             VlcPlayerEngine(app, config.copy(keystorePath = keystore))
         }

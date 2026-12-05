@@ -13,6 +13,8 @@ internal class CachedVideoDataSource(private val cache: HttpPageCache) : BaseDat
     private var resource: Uri? = null
     private var position = 0L
     private var remaining = 0L
+    private var pageIndex = -1L
+    private var activePage = ByteArray(0)
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
@@ -29,7 +31,14 @@ internal class CachedVideoDataSource(private val cache: HttpPageCache) : BaseDat
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        val size = cache.read(position, buffer, offset, minOf(remaining, length.toLong()).toInt())
+        val index = position / HttpPageCache.PAGE_SIZE
+        if (pageIndex != index) {
+            activePage = cache.page(index)
+            pageIndex = index
+        }
+        val start = (position % HttpPageCache.PAGE_SIZE).toInt()
+        val size = minOf(remaining, length.toLong(), (activePage.size - start).toLong()).toInt()
+        activePage.copyInto(buffer, offset, start, start + size)
         position += size
         remaining -= size
         bytesTransferred(size)

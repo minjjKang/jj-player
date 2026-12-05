@@ -24,6 +24,14 @@
         android:theme="@style/Theme.JJPlayer"
         android:usesCleartextTraffic="true">
 
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
+            <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" tools:node="remove" />
+        </provider>
+
         <service
             android:name=".player.service.PlaybackService"
             android:exported="false"

@@ -204,6 +204,7 @@ class PlayerActivity : ComponentActivity() {
     private val engineFlow = PlaybackEngines.engine
     private var serviceBound = false
     private var serviceStartPending = false
+    private var waitingForPrimary = false
 
     private fun startPlaybackServiceIfPending() {
         if (!serviceStartPending) return
@@ -218,6 +219,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            if (engineFlow.value is ExoPlayerEngine) window.decorView.requestUnbufferedDispatch(event)
             pendingControls?.invoke()?.let { overlay ->
                 // The new child needs bounds before this same down event is dispatched.
                 val parent = overlay.parent as View
@@ -298,7 +300,9 @@ class PlayerActivity : ComponentActivity() {
             installControls(root, layout)
         }
         lifecycleScope.launch {
-            val initialEngine = engineFlow.value
+            val initialEngine = if (waitingForPrimary) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000) { engineFlow.filterNotNull().first() }
+            } else engineFlow.value
             if (initialEngine is ExoPlayerEngine) {
                 // A slow or unreachable stream must still expose the navigation controls.
                 kotlinx.coroutines.withTimeoutOrNull(3_000) {
@@ -740,8 +744,20 @@ class PlayerActivity : ComponentActivity() {
                 val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
                 ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
             } else null
+            if (useExo && engineFlow.value == null && ExoPlayerEngine.constructionPending) {
+                // Let the window attach its real surface while the player finishes building.
+                videoLayout().preparePrimary()
+                waitingForPrimary = true
+                try {
+                    ExoPlayerEngine.awaitConstruction()
+                } finally {
+                    waitingForPrimary = false
+                    if (currentRequest !== request || isFinishing || !coroutineContext.job.isActive) primedCache?.close()
+                }
+                if (currentRequest !== request || isFinishing) return@launch
+            }
             val activeEngine = PlaybackEngines.acquire(
-                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo, primedCache != null
+                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo
             )
             if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = primedCache
             activeEngine.attachVideoLayout(videoLayout())

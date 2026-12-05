@@ -51,6 +51,16 @@ internal class HttpPageCache(
         }
     }
 
+    fun warmSeek(offset: Long) {
+        synchronized(lock) {
+            if (closed || offset !in 0 until length || demandRanges >= 3) return
+            val first = offset / PAGE_SIZE
+            val end = minOf(first + randomReadPages - 1, (length - 1) / PAGE_SIZE)
+            val missing = (first..end).firstOrNull { it !in anchors && it !in pages && it !in loading }
+            if (missing != null) request(missing, false)
+        }
+    }
+
     fun page(index: Long): ByteArray {
         val task = synchronized(lock) {
             if (closed) throw IOException("Media closed")

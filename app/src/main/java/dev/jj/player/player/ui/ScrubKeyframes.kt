@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -17,6 +18,7 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
 import androidx.media3.extractor.ForwardingExtractorOutput
+import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackAwareSeekMap
@@ -31,7 +33,8 @@ import java.io.IOException
 /** Shares a media item's video sync-sample index between its preview and seek controls. */
 @OptIn(UnstableApi::class)
 internal class ScrubKeyframes(
-    private val delegate: ExtractorsFactory = DefaultExtractorsFactory()
+    private val delegate: ExtractorsFactory = DefaultExtractorsFactory(),
+    private val onInitialTrackFormat: ((Int, Format) -> Unit)? = null
 ) : ExtractorsFactory by delegate {
     private data class Index(val map: TrackAwareSeekMap, val videoTracks: List<Int>)
 
@@ -49,6 +52,15 @@ internal class ScrubKeyframes(
         val nearest = if (timeUs - before <= after - timeUs) before else after
         // Round up so a millisecond seek never falls just before the chosen sync sample.
         return (nearest + 999L) / 1_000L
+    }
+
+    fun seekOffset(positionMs: Long, fast: Boolean): Long? {
+        val current = index ?: return null
+        val timeUs = positionMs.coerceAtLeast(0) * 1_000L
+        val points = current.map.getSeekPoints(timeUs)
+        return if (fast && points.second.timeUs - timeUs < timeUs - points.first.timeUs) {
+            points.second.position
+        } else points.first.position
     }
 
     fun sampleOffsets(): List<Long> {
@@ -88,10 +100,24 @@ internal class ScrubKeyframes(
                     override fun init(output: ExtractorOutput) {
                         super.init(object : ForwardingExtractorOutput(output) {
                             private val videoTracks = mutableListOf<Int>()
+                            private var firstAudioId: Int? = null
 
                             override fun track(id: Int, type: Int): TrackOutput {
                                 if (type == C.TRACK_TYPE_VIDEO && id !in videoTracks) videoTracks += id
-                                return super.track(id, type)
+                                if (type == C.TRACK_TYPE_AUDIO && firstAudioId == null) firstAudioId = id
+                                val track = super.track(id, type)
+                                val primary = when (type) {
+                                    C.TRACK_TYPE_VIDEO -> id == videoTracks.first()
+                                    C.TRACK_TYPE_AUDIO -> id == firstAudioId
+                                    else -> false
+                                }
+                                if (!primary || onInitialTrackFormat == null) return track
+                                return object : ForwardingTrackOutput(track) {
+                                    override fun format(format: Format) {
+                                        super.format(format)
+                                        onInitialTrackFormat.invoke(type, format)
+                                    }
+                                }
                             }
 
                             override fun seekMap(seekMap: SeekMap) {

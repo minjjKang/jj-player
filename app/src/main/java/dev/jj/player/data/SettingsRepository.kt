@@ -70,7 +70,7 @@ class SettingsRepository private constructor(
     }
 
     private fun decode(raw: String?): AppSettings {
-        if (raw.isNullOrBlank()) return AppSettings()
+        if (raw.isNullOrBlank() || raw == "{}") return AppSettings()
         return runCatching { json.decodeFromString<AppSettings>(raw).sanitized() }
             .getOrElse { AppSettings() }
     }
@@ -78,15 +78,15 @@ class SettingsRepository private constructor(
     companion object {
         private val SETTINGS_JSON_KEY = stringPreferencesKey("settings_json")
 
-        private val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
+        private val json by lazy {
+            Json {
+                ignoreUnknownKeys = true
+                encodeDefaults = true
+            }
         }
 
-        private val prettyJson = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-            prettyPrint = true
+        private val prettyJson by lazy {
+            Json(json) { prettyPrint = true }
         }
 
         @Volatile
