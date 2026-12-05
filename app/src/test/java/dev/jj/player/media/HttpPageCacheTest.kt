@@ -1,0 +1,65 @@
+package dev.jj.player.media
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLStreamHandler
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class HttpPageCacheTest {
+    @Test
+    fun warmupAndTwoParallelSeekRangesAreSharedByReaders() {
+        val page = HttpPageCache.PAGE_SIZE
+        val size = page * 8
+        val requests = ConcurrentLinkedQueue<IntRange>()
+        val seekRequests = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val workers = Executors.newSingleThreadExecutor()
+        val origin = URL(null, "http://media.invalid/video", object : URLStreamHandler() {
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                private val bounds by lazy {
+                    getRequestProperty("Range").removePrefix("bytes=").split('-').map(String::toInt)
+                }
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = error("A successful range should allow connection reuse")
+                override fun getResponseCode() = HTTP_PARTIAL
+                override fun getHeaderField(name: String) =
+                    if (name == "Content-Range") "bytes ${bounds[0]}-${bounds[1]}/$size" else null
+                override fun getInputStream(): java.io.InputStream {
+                    val (start, end) = bounds
+                    requests.add(start..end)
+                    if (start > 0) {
+                        seekRequests.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                    }
+                    return ByteArray(end - start + 1) { ((start + it) / page).toByte() }.inputStream()
+                }
+            }
+        })
+        try {
+            HttpPageCache(origin, null).use { cache ->
+                cache.warmFirstPage()
+                cache.warmFirstPage()
+                assertEquals(0.toByte(), cache.page(0).first())
+                assertEquals(size.toLong(), cache.length)
+                cache.prefetch(listOf(5L * page, 2L * page))
+                assertTrue(seekRequests.await(5, TimeUnit.SECONDS))
+                val demand = workers.submit<ByteArray> { cache.page(6) }
+                release.countDown()
+                assertEquals(6.toByte(), demand.get(5, TimeUnit.SECONDS).first())
+                assertEquals(3.toByte(), cache.page(3).first())
+                assertEquals(listOf(0 until page, 2 * page until 4 * page, 5 * page until 7 * page),
+                    requests.sortedBy { it.first })
+            }
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+        }
+    }
+}

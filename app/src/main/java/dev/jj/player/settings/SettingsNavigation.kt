@@ -2,14 +2,14 @@ package dev.jj.player.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import dev.jj.player.ui.icons.VolumeUp
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Wifi
+import dev.jj.player.ui.icons.Memory
+import dev.jj.player.ui.icons.PlayCircle
+import dev.jj.player.ui.icons.Subtitles
+import dev.jj.player.ui.icons.TouchApp
+import dev.jj.player.ui.icons.Tune
+import dev.jj.player.ui.icons.Wifi
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.graphics.vector.ImageVector

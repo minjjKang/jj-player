@@ -17,11 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.BrightnessHigh
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.ZoomIn
+import dev.jj.player.ui.icons.VolumeUp
+import dev.jj.player.ui.icons.BrightnessHigh
+import dev.jj.player.ui.icons.FastForward
+import dev.jj.player.ui.icons.LockOpen
+import dev.jj.player.ui.icons.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon

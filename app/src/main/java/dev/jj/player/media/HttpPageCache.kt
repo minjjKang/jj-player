@@ -21,7 +21,9 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
     private val loading = mutableMapOf<Long, CompletableFuture<ByteArray>>()
     private val lock = Object()
     private val readers = Executors.newFixedThreadPool(3)
-    private val background = Executors.newSingleThreadExecutor()
+    private val background = Executors.newFixedThreadPool(2)
+    private var demandReads = 0
+    private var demandRanges = 0
     private var lastDemand = -1L
     private var closed = false
     private var validatorHeader: String? = null
@@ -31,12 +33,19 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
     var length = -1L
         private set
 
+    fun warmFirstPage() {
+        synchronized(lock) {
+            if (!closed && length < 0 && 0L !in loading) request(0, false)
+        }
+    }
+
     fun page(index: Long): ByteArray {
         val task = synchronized(lock) {
             if (closed) throw IOException("Media closed")
             val sequential = index == lastDemand + 1 && index != 0L
             lastDemand = index
             (anchors[index] ?: pages[index])?.let { return it }
+            demandReads++
             loading[index] ?: request(index, sequential)
         }
         try {
@@ -46,6 +55,11 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
         } catch (failure: InterruptedException) {
             Thread.currentThread().interrupt()
             throw IOException("Range read interrupted", failure)
+        } finally {
+            synchronized(lock) {
+                demandReads--
+                if (demandReads == 0) lock.notifyAll()
+            }
         }
     }
 
@@ -61,41 +75,48 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
         ) {
             loading[++last] = CompletableFuture()
         }
+        demandRanges++
         readers.execute {
             try {
                 fetchPages(first, last)
             } catch (failure: Exception) {
                 synchronized(lock) {
                     for (index in first..last) loading.remove(index)?.completeExceptionally(failure)
-                    lock.notifyAll()
+                }
+            } finally {
+                synchronized(lock) {
+                    demandRanges--
+                    if (demandRanges == 0) lock.notifyAll()
                 }
             }
         }
         return result
     }
 
-    /** Speculation never reserves demand workers. Limit overlap to one in-flight range. */
+    /** Workers pin at most two adjacent pages. Demand can join an already reserved range. */
     fun prefetch(offsets: List<Long>) = synchronized(lock) {
         if (closed || length <= 0) return
-        background.execute {
-            for (offset in offsets) {
-                val first = offset / PAGE_SIZE
-                val last = minOf(first + 3, (length - 1) / PAGE_SIZE)
-                val missing = synchronized(lock) {
+        for (first in offsets.map { it / PAGE_SIZE }.distinct()) {
+            background.execute {
+                val range = synchronized(lock) {
                     try {
-                        while (!closed && loading.isNotEmpty()) lock.wait()
+                        while (!closed && (demandReads > 0 || demandRanges > 0)) lock.wait()
                     } catch (_: InterruptedException) {
                         return@execute
                     }
                     if (closed) return@execute
+                    val last = minOf(first + 1, (length - 1) / PAGE_SIZE)
                     for (index in first..last) pages[index]?.let { anchors[index] = it }
-                    (first..last).filterNot(anchors::containsKey)
+                    val missing = (first..last).filter { it !in anchors && it !in loading }
+                    if (missing.isEmpty()) return@execute
+                    missing.forEach { loading[it] = CompletableFuture() }
+                    missing.first()..missing.last()
                 }
-                if (missing.isNotEmpty()) {
-                    try {
-                        fetchPages(missing.first(), missing.last(), pin = true)
-                    } catch (_: IOException) {
-                        return@execute
+                try {
+                    fetchPages(range.first, range.last, pin = true)
+                } catch (failure: Exception) {
+                    synchronized(lock) {
+                        for (index in range) loading.remove(index)?.completeExceptionally(failure)
                     }
                 }
             }
@@ -163,8 +184,9 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
                     }
                 }
             }
-        } finally {
+        } catch (failure: Exception) {
             http.disconnect()
+            throw failure
         }
     }
 

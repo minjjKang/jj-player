@@ -50,6 +50,16 @@ import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 internal class ExoPlayerEngine(private val context: Context, private val config: VlcEngineConfig) : PlayerEngine {
+    companion object {
+        fun createPageCache(uri: Uri, agent: String?, referer: String?): HttpPageCache? {
+            val extension = uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
+            if (uri.scheme !in setOf("http", "https") || uri.userInfo != null ||
+                extension !in setOf("mp4", "m4v", "mov", "mkv", "webm")
+            ) return null
+            return HttpPageCache(URL(uri.toString()), agent, referer)
+        }
+    }
+
     private val renderers = object : DefaultRenderersFactory(context) {
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val factory = super.getCodecAdapterFactory()
@@ -83,10 +93,14 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
     private val handler = Handler(Looper.getMainLooper())
     private var host: PlaybackVideoLayout? = null
     private var output: PlaybackVideoLayout.PrimarySurface? = null
+    // Assigned immediately before open on the main looper, consumed by that open only.
+    internal var primedCache: HttpPageCache? = null
     private var cache: HttpPageCache? = null
     private lateinit var keyframes: ScrubKeyframes
     val firstFrame = MutableStateFlow(false)
     private var prefetched = false
+    private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
+    private var discoveredSidecars: Sidecars? = null
     private var fallback: ((DecoderMode, (PlayerEngine) -> Unit) -> Unit)? = null
     private var anchorMs: Long? = null
     private var lastTarget: Long? = null
@@ -212,9 +226,8 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         val http = DefaultHttpDataSource.Factory().setUserAgent(agent)
         if (httpReferer != null) http.setDefaultRequestProperties(mapOf("Referer" to httpReferer))
         val extension = uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
-        val pages = if (uri.scheme in setOf("http", "https") && uri.userInfo == null &&
-            extension in setOf("mp4", "m4v", "mov", "mkv", "webm")
-        ) HttpPageCache(URL(uri.toString()), agent, httpReferer) else null
+        val pages = primedCache ?: createPageCache(uri, agent, httpReferer)
+        primedCache = null
         cache = pages
         val source = if (pages == null) DefaultDataSource.Factory(context, http)
             else DataSource.Factory { CachedVideoDataSource(pages) }
@@ -236,9 +249,13 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
             val resume = if (dragging) resumeAfterScrub else player.playWhenReady
             val layout = host
             val volume = volumePercent
+            val subtitles = discoveredSidecars
             val vlc = PlaybackEngines.acquire(context, config, false)
             layout?.let(vlc::attachVideoLayout)
             vlc.open(uri, title, position, mode, current.aspectMode, current.playbackRate,
+                subtitleUris = subtitles?.uris.orEmpty(),
+                selectFirstSubtitle = subtitles?.selectFirst ?: true,
+                externalSubtitleUri = subtitles?.source,
                 preferredSubtitleTrackId = if (current.subtitlesExplicitlyDisabled) -1 else null,
                 httpUserAgent = httpUserAgent, httpReferer = httpReferer)
             vlc.setSoftwareVolume(volume)
@@ -327,7 +344,7 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         if (!commit && step != 0L && !dragging) {
             dragging = true
             player.volume = 0f
-            player.setPlaybackSpeed(if (interval > 0) (abs(step).toFloat() / interval).coerceIn(2f, 4f) else 2f)
+            player.setPlaybackSpeed(if (interval > 0) (abs(step).toFloat() / interval).coerceIn(2f, 6f) else 2f)
             player.play()
         }
         val continuing = !precise && !snap && !commit && interval in 4..80 &&
@@ -337,8 +354,8 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         val nearest = keyframes.nearestMs(predicted)
         val sync = nearest?.takeIf { snap || (!precise && abs(it - predicted) <= 3_000) }
         val next = sync ?: target
-        val ready = !dragging || commit || decoderReadyCount() != submittedGeneration || now - submittedAtMs >= 160
-        if (ready && (next != anchorMs || (commit && abs(currentPositionMs() - next) > 3_000))) {
+        val ready = !dragging || commit || decoderReadyCount() != submittedGeneration || now - submittedAtMs >= 64
+        if (ready && next != anchorMs) {
             seekTo(next, fast = !precise && (sync != null || nearest == null))
             anchorMs = next
             submittedAtMs = now
@@ -416,6 +433,11 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         select(C.TRACK_TYPE_TEXT, trackId)
         mutableState.update { it.copy(subtitlesExplicitlyDisabled = trackId < 0) }
     }
+    fun openDiscoveredSubtitles(uris: List<Uri>, selectFirst: Boolean, source: Uri) {
+        discoveredSidecars = Sidecars(uris, selectFirst, source)
+        fallback?.invoke(DecoderMode.AUTO) {}
+    }
+
     private fun requestFallback(mode: DecoderMode = DecoderMode.AUTO, apply: (PlayerEngine) -> Unit = {}) {
         val transfer = fallback ?: return
         // Leave the Media3 callback before releasing its player.
@@ -442,6 +464,7 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
 
     override fun stop() {
         fallback = null
+        discoveredSidecars = null
         endScrub()
         cache?.close()
         cache = null

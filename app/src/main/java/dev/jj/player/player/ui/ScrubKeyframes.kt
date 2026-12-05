@@ -55,7 +55,24 @@ internal class ScrubKeyframes(
         val current = index ?: return emptyList()
         val duration = current.map.durationUs
         if (duration <= 0 || !current.map.isSeekable) return emptyList()
-        return (0 until 32).map { current.map.getSeekPoints((duration - 1) / 31 * it).first.position }.distinct()
+        // Breadth-first midpoints cover distant parts of the timeline first. Stop at
+        // the pinned-page budget, or when both ends of an interval share a seek point.
+        val intervals = ArrayDeque<LongRange>()
+        intervals.add(0L until duration)
+        val offsets = linkedSetOf<Long>()
+        while (intervals.isNotEmpty() && offsets.size < 64) {
+            val interval = intervals.removeFirst()
+            val mid = interval.first + (interval.last - interval.first) / 2
+            val offset = current.map.getSeekPoints(mid).first.position
+            offsets.add(offset)
+            if (mid > interval.first && current.map.getSeekPoints(interval.first).first.position != offset) {
+                intervals.add(interval.first until mid)
+            }
+            if (mid < interval.last && current.map.getSeekPoints(interval.last).first.position != offset) {
+                intervals.add(mid + 1..interval.last)
+            }
+        }
+        return offsets.toList()
     }
 
     override fun createExtractors(): Array<Extractor> = observe(delegate.createExtractors())

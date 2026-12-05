@@ -63,18 +63,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Audiotrack
+import dev.jj.player.ui.icons.AspectRatio
+import dev.jj.player.ui.icons.Audiotrack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
+import dev.jj.player.ui.icons.Pause
+import dev.jj.player.ui.icons.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
+import dev.jj.player.ui.icons.ScreenRotation
+import dev.jj.player.ui.icons.SkipNext
+import dev.jj.player.ui.icons.SkipPrevious
+import dev.jj.player.ui.icons.Subtitles
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -207,6 +207,8 @@ class PlayerActivity : ComponentActivity() {
     private var serviceBound = false
     private var attachedLayout: PlaybackVideoLayout? = null
 
+    private fun videoLayout() = attachedLayout ?: PlaybackVideoLayout(this).also { attachedLayout = it }
+
     private var transientInfoMsg by mutableStateOf<String?>(null)
     private var transientInfoJob: Job? = null
     private var uiShowPipPrompt by mutableStateOf(false)
@@ -237,23 +239,24 @@ class PlayerActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { it.remove() }
         }
-        val layout = PlaybackVideoLayout(this)
-        if (intent.data?.scheme in setOf("file", "content", "http", "https")) layout.preparePrimary()
-        attachedLayout = layout
+        settingsRepository = SettingsRepository.getInstance(this)
+        val initialRequest = IntentParser.parse(intent)
+        if (initialRequest == null) {
+            Toast.makeText(this, R.string.invalid_intent_toast, Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        prepareAndOpen(initialRequest)
+
+        val layout = videoLayout()
         val root = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             addView(layout)
         }
         setContentView(root)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
         hideSystemBars()
 
-        settingsRepository = SettingsRepository.getInstance(this)
         brightnessController = BrightnessController(this)
 
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
@@ -279,14 +282,6 @@ class PlayerActivity : ComponentActivity() {
             getSoftwareVolume = { engineFlow.value?.getSoftwareVolume() ?: 100 }
         )
 
-        val initialRequest = IntentParser.parse(intent)
-        if (initialRequest == null) {
-            Toast.makeText(this, R.string.invalid_intent_toast, Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        prepareAndOpen(initialRequest)
-
         lifecycleScope.launch {
             while (true) {
                 delay(5_000L)
@@ -299,9 +294,14 @@ class PlayerActivity : ComponentActivity() {
 
         // Give the decoder the first traversal. Controls also appear promptly for prompts or slow inputs.
         lifecycleScope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(500) {
-                val initialEngine = engineFlow.filterNotNull().first()
-                if (initialEngine is ExoPlayerEngine) initialEngine.firstFrame.first { it }
+            val initialEngine = engineFlow.value
+            if (initialEngine is ExoPlayerEngine) {
+                // A slow or unreachable stream must still expose the navigation controls.
+                kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                    kotlinx.coroutines.flow.combine(initialEngine.firstFrame, initialEngine.state, engineFlow) { frame, state, engine ->
+                        frame || engine !== initialEngine || (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
+                    }.first { it }
+                }
             }
             installControls(root, layout)
         }
@@ -623,7 +623,7 @@ class PlayerActivity : ComponentActivity() {
         uiAbStartMs = null
         uiAbEndMs = null
         val fromStart = intent.getBooleanExtra("from_start", false)
-        lifecycleScope.launch {
+        lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val loadedSettings = settingsRepository.startupSettings()
             if (currentRequest !== request) return@launch
             currentSettings = loadedSettings
@@ -685,45 +685,54 @@ class PlayerActivity : ComponentActivity() {
         val rate = saved?.playbackRate ?: 1f
         val title = request.title ?: request.uri.lastPathSegment ?: request.uri.toString()
 
-        lifecycleScope.launch {
+        suspend fun prepareSubtitles() = withContext(Dispatchers.IO) {
+            val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
+            saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
+            }
+            if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
+                UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
+                    SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
+                        .take(3)
+                        .forEach { rawCandidates.add(Uri.fromFile(it)) }
+                }
+            }
+            rawCandidates.mapNotNull { candidate ->
+                SubtitlePreprocessor.prepare(
+                    context = this@PlayerActivity,
+                    sourceUri = candidate,
+                    preferredSmiClass = settings.preferredSmiClass,
+                    fallbackCharset = settings.fallbackEncoding,
+                    appearance = settings
+                )
+            }
+        }
+
+        lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             var pendingServer: PlaybackRangeServer? = null
             // Completion runs after child probes finish, including on cancellation or a superseding intent.
             coroutineContext.job.invokeOnCompletion { pendingServer?.close() }
-            val prepared = withContext(Dispatchers.IO) {
-                val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
-                saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
-                    runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
-                }
-                if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
-                    UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
-                        SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
-                            .take(3)
-                            .forEach { rawCandidates.add(Uri.fromFile(it)) }
-                    }
-                }
-                rawCandidates.mapNotNull { candidate ->
-                    SubtitlePreprocessor.prepare(
-                        context = this@PlayerActivity,
-                        sourceUri = candidate,
-                        preferredSmiClass = settings.preferredSmiClass,
-                        fallbackCharset = settings.fallbackEncoding,
-                        appearance = settings
-                    )
-                }
-            }
-
             if (currentRequest !== request || isFinishing) return@launch
-            val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
             val extension = request.uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
-            val useExo = request.uri.scheme in setOf("content", "file", "http", "https") &&
+            val exoEligible = request.uri.scheme in setOf("content", "file", "http", "https") &&
                 extension !in setOf("iso", "asf", "wmv", "vob", "ogm", "rm", "rmvb") &&
-                decoderMode == DecoderMode.AUTO && prepared.isEmpty() &&
+                decoderMode == DecoderMode.AUTO &&
                 (saved?.spuDelayUs ?: 0L) == 0L && (saved?.audioDelayUs ?: 0L) == 0L &&
                 settings.extraLibVlcOptions.isBlank() && (engineFlow.value?.getSoftwareVolume() ?: 100) <= 100
+            val deferSubtitles = exoEligible && request.subtitleUris.isEmpty() && saved?.externalSubUri.isNullOrBlank()
+            val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
+            if (currentRequest !== request || isFinishing) return@launch
+            val useExo = exoEligible && prepared.isEmpty()
+            val primedCache = if (useExo) {
+                val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
+                ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
+            } else null
+            val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
             val activeEngine = PlaybackEngines.acquire(
                 applicationContext, settings.toVlcEngineConfig(keystore, filesDir), useExo
             )
-            attachedLayout?.let(activeEngine::attachVideoLayout)
+            if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = primedCache
+            activeEngine.attachVideoLayout(videoLayout())
             if (!useExo) withContext(Dispatchers.IO) {
                 if (request.uri.scheme in setOf("http", "https") && request.uri.userInfo == null &&
                     request.httpReferer.isNullOrBlank() && settings.extraLibVlcOptions.isBlank() &&
@@ -796,6 +805,25 @@ class PlayerActivity : ComponentActivity() {
                             if (late.subtitleTrackId >= 0 || late.subtitleTrackId == SUBTITLES_DISABLED) {
                                 current.selectSubtitleTrack(late.subtitleTrackId.coerceAtLeast(-1))
                             }
+                        }
+                    }
+                }
+            }
+            if (deferSubtitles && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content")) {
+                val discovered = prepareSubtitles()
+                if (currentRequest !== request || isFinishing) return@launch
+                if (discovered.isNotEmpty()) {
+                    val current = engineFlow.value ?: return@launch
+                    val select = !current.state.value.subtitlesExplicitlyDisabled &&
+                        (settings.subtitleLanguage.isBlank() ||
+                            SubtitleResolver.matchesLanguage(discovered.first().displayName, settings.subtitleLanguage))
+                    if (current.state.value.uri != request.uri) return@launch
+                    uiPreparedSubtitles = discovered
+                    if (current is ExoPlayerEngine) {
+                        current.openDiscoveredSubtitles(discovered.map { it.playbackUri }, select, discovered.first().sourceUri)
+                    } else {
+                        discovered.forEachIndexed { index, subtitle ->
+                            current.addExternalSubtitle(subtitle.playbackUri, select && index == 0, subtitle.sourceUri)
                         }
                     }
                 }
