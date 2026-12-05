@@ -11,6 +11,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import dev.jj.player.R
+import dev.jj.player.media.HttpRangeFile
 import dev.jj.player.media.UriResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +49,9 @@ class VlcPlayerEngine(
     @Volatile
     private var released = false
     private var currentPfd: ParcelFileDescriptor? = null
+    internal var rangeFile: HttpRangeFile? = null
+        private set
+    internal var nextRangeFile: HttpRangeFile? = null
 
     private var pendingSeekMs = 0L
     private var mediaHasInitialStartTime = false
@@ -250,6 +254,8 @@ class VlcPlayerEngine(
         httpReferer: String?
     ) {
         selectFirstExternalSubtitle = selectFirstSubtitle
+        rangeFile = nextRangeFile?.takeIf { it.uri == uri }
+        nextRangeFile = null
         swFallbackAttemptedForCurrentOpen = false
         networkRecovery.reset()
         pauseOncePlaying = false
@@ -360,9 +366,10 @@ class VlcPlayerEngine(
 
         decoderMode.applyTo(media)
         if (config.extraOptions.isBlank()) {
-            if (UriResolver.isOnDeviceStorage(uri)) {
+            if (rangeFile != null || UriResolver.isOnDeviceStorage(uri)) {
                 media.addOption(":file-caching=50")
-            } else if (!recoveringNetwork && config.networkCachingMs == DEFAULT_NETWORK_CACHING_MS &&
+            } else if (!recoveringNetwork && !networkRecovery.inProgress &&
+                config.networkCachingMs == DEFAULT_NETWORK_CACHING_MS &&
                 (uri.scheme == "smb" || (isHttpMedia() &&
                     uri.lastPathSegment?.substringAfterLast('.')?.lowercase() in PROGRESSIVE_EXTENSIONS))
             ) {
@@ -377,7 +384,7 @@ class VlcPlayerEngine(
         ) {
             media.addOption(":dav1d-thread-frames=$LOCAL_DAV1D_THREADS")
         }
-        if (initialPositionMs > 0L && (isLocalMedia() || (recoveringNetwork && isHttpMedia()))) {
+        if (initialPositionMs > 0L && (isLocalMedia() || rangeFile != null || (recoveringNetwork && isHttpMedia()))) {
             // Let VLC queue the seek during input initialization, before the Playing event.
             media.addOption(":start-time=${initialPositionMs / 1_000.0}")
             media.addOption(":no-input-fast-seek")
@@ -410,6 +417,16 @@ class VlcPlayerEngine(
     }
 
     private fun createMedia(uri: Uri): Media? {
+        rangeFile?.let { file ->
+            val media = runCatching {
+                val descriptor = file.openDescriptor(appContext)
+                currentPfd = descriptor
+                Media(libVlc, descriptor.fileDescriptor)
+            }.getOrNull()
+            if (media != null) return media
+            closeCurrentPfd()
+            rangeFile = null
+        }
         if (uri.scheme.equals("content", ignoreCase = true)) {
             val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
             if (pfd != null) {
@@ -488,6 +505,7 @@ class VlcPlayerEngine(
         runCatching { mediaPlayer.stop() }
         stopDiagnostics(clearModules = true)
         closeCurrentPfd()
+        rangeFile = null
         _state.update { it.copy(isPlaying = false, isSeekable = false) }
     }
 
@@ -497,7 +515,7 @@ class VlcPlayerEngine(
     }
 
     override fun seekTo(positionMs: Long, fast: Boolean) {
-        if (!released && !inputTerminated && isLoopbackHttpMedia()) {
+        if (!released && !inputTerminated && rangeFile == null && isLoopbackHttpMedia()) {
             loopbackSeekScheduler.request(clampSeekPosition(positionMs), fast)
         } else {
             performSeek(positionMs, fast)
@@ -625,6 +643,8 @@ class VlcPlayerEngine(
     }
 
     private fun reconnectAfterReadFailure() {
+        // Reopen through VLC's native HTTP access, including its authentication and retry handling.
+        rangeFile = null
         val current = _state.value
         val resumePosition = networkRecovery.resumePosition(current.positionMs, current.durationMs)
         val attempt = networkRecovery.nextAttempt(resumePosition)
@@ -949,7 +969,8 @@ class VlcPlayerEngine(
                     positionMs = current.positionMs,
                     durationMs = current.durationMs
                 )
-                if (unexpectedEnd || shouldReconnectAfterStartupFailure(current)) {
+                val rangeInputFailed = rangeFile?.let { it.failed || !hasPlayedCurrentInput || current.durationMs == 0L } == true
+                if (rangeInputFailed || unexpectedEnd || shouldReconnectAfterStartupFailure(current)) {
                     reconnectAfterReadFailure()
                 } else {
                     networkRecovery.reset()
@@ -979,7 +1000,7 @@ class VlcPlayerEngine(
                 stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if ((recoveringNetworkInput && !hasPlayedCurrentInput) ||
+                if (rangeFile != null || (recoveringNetworkInput && !hasPlayedCurrentInput) ||
                     hasRecentHttpSampleFailure() || shouldReconnectAfterStartupFailure(current)
                 ) {
                     reconnectAfterReadFailure()

@@ -24,6 +24,7 @@ import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
+import dev.jj.player.media.HttpRangeFile
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
@@ -84,14 +85,14 @@ internal class ScrubKeyframes(
     }
 
     /** Reads container headers on the IO dispatcher when the preview has not supplied an index. */
-    suspend fun loadIfNeeded(context: Context, uri: Uri, userAgent: String?, referer: String?) {
+    suspend fun loadIfNeeded(context: Context, uri: Uri, userAgent: String?, referer: String?, rangeFile: HttpRangeFile? = null) {
         val network = uri.scheme == "http" || uri.scheme == "https"
         if (index != null || (!network && uri.scheme != "file" && uri.scheme != "content") ||
             uri.lastPathSegment?.endsWith(".m3u8", ignoreCase = true) == true
         ) return
         val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
         if (!referer.isNullOrBlank()) http.setDefaultRequestProperties(mapOf("Referer" to referer))
-        val source = DefaultDataSource.Factory(context, http).createDataSource()
+        val source = (rangeFile?.dataSourceFactory() ?: DefaultDataSource.Factory(context, http)).createDataSource()
         val extractor = BundledExtractorsAdapter(ExtractorsFactory {
             val subtitles = SubtitleParser.Factory.UNSUPPORTED
             observe(arrayOf(Mp4Extractor(subtitles), MatroskaExtractor(subtitles)))
@@ -120,7 +121,7 @@ internal class ScrubKeyframes(
                 jobContext.ensureActive()
                 val start = next.position
                 val spec = DataSpec.Builder().setUri(uri)
-                val requestRange = network && start > 0
+                val requestRange = rangeFile == null && network && start > 0
                 if (requestRange) {
                     // Avoid downloading the whole prefix on HTTP servers that ignore Range.
                     spec.setHttpRequestHeaders(mapOf("Range" to "bytes=$start-"))
