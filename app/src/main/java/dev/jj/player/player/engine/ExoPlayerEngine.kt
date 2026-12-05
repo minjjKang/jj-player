@@ -32,6 +32,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
@@ -274,6 +275,7 @@ internal class ExoPlayerEngine(
     private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
     private var discoveredSidecars: Sidecars? = null
     private var fallback: ((DecoderMode, (PlayerEngine) -> Unit) -> Unit)? = null
+    private var retryWithoutPageCache: (() -> Unit)? = null
     private var anchorMs: Long? = null
     private var swipeOriginMs: Long? = null
     private var lastTarget: Long? = null
@@ -324,6 +326,19 @@ internal class ExoPlayerEngine(
         })
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                val retry = retryWithoutPageCache
+                if (retry != null && error.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                    )
+                ) {
+                    retryWithoutPageCache = null
+                    Log.w("JJExoPlayback", "Retrying HTTP playback without page cache after ${error.errorCodeName}", error)
+                    retry()
+                    return
+                }
                 Log.w("JJExoPlayback", "Switching decoder after ${error.errorCodeName}", error)
                 requestFallback()
             }
@@ -428,25 +443,31 @@ internal class ExoPlayerEngine(
         val audioWarmup = built.renderers.audioWarmup ?: DecoderWarmup()
         built.renderers.videoWarmup = videoWarmup
         built.renderers.audioWarmup = audioWarmup
-        keyframes = if (extension in setOf("mp4", "m4v", "mov")) {
-            ScrubKeyframes(ExtractorsFactory {
-                val subtitles = DefaultSubtitleParserFactory()
-                arrayOf(Mp4Extractor(subtitles), FragmentedMp4Extractor(subtitles))
-            }) { type, format ->
-                if (type == C.TRACK_TYPE_AUDIO) {
-                    audioWarmup.start(format)
-                    return@ScrubKeyframes
-                }
+        val onTrackFormat: (Int, androidx.media3.common.Format) -> Unit = { type, format ->
+            if (type == C.TRACK_TYPE_AUDIO) {
+                audioWarmup.start(format)
+            } else {
                 videoWarmup.start(format)
-                if (format.width <= 0 || format.height <= 0) return@ScrubKeyframes
-                handler.post {
-                    if (state.value.uri == uri && !firstFrame.value && player.videoFormat == null) {
-                        val ratio = format.width * format.pixelWidthHeightRatio / format.height
-                        output?.frame?.setAspectRatio(if (format.rotationDegrees % 180 == 0) ratio else 1f / ratio)
+                if (format.width > 0 && format.height > 0) {
+                    handler.post {
+                        if (state.value.uri == uri && !firstFrame.value && player.videoFormat == null) {
+                            val ratio = format.width * format.pixelWidthHeightRatio / format.height
+                            output?.frame?.setAspectRatio(if (format.rotationDegrees % 180 == 0) ratio else 1f / ratio)
+                        }
                     }
                 }
             }
-        } else ScrubKeyframes()
+        }
+        keyframes = when (extension) {
+            "mp4", "m4v", "mov" -> ScrubKeyframes(ExtractorsFactory {
+                val subtitles = DefaultSubtitleParserFactory()
+                arrayOf(Mp4Extractor(subtitles), FragmentedMp4Extractor(subtitles))
+            }, onTrackFormat)
+            "mkv", "webm" -> ScrubKeyframes(ExtractorsFactory {
+                arrayOf<androidx.media3.extractor.Extractor>(MatroskaExtractor(DefaultSubtitleParserFactory()))
+            }, onTrackFormat)
+            else -> ScrubKeyframes(onInitialTrackFormat = onTrackFormat)
+        }
         val item = MediaItem.Builder().setUri(uri).setTag(if (pages != null) CachedMedia else null).build()
         val media = if (extension in setOf("mp4", "m4v", "mov", "mkv", "webm")) {
             ProgressiveMediaSource.Factory(source, keyframes)
@@ -456,6 +477,18 @@ internal class ExoPlayerEngine(
             built.meter.enableEstimates()
             DefaultMediaSourceFactory(source, keyframes).createMediaSource(item)
         }
+        retryWithoutPageCache = if (pages != null) {
+            {
+                cache?.close()
+                cache = null
+                val directSource = DefaultDataSource.Factory(context, http)
+                val directItem = MediaItem.fromUri(uri)
+                val directMedia = ProgressiveMediaSource.Factory(directSource, keyframes).createMediaSource(directItem)
+                player.setMediaSource(directMedia, currentPositionMs().coerceAtLeast(startPositionMs.coerceAtLeast(0)))
+                player.prepare()
+                player.play()
+            }
+        } else null
         fallback = { mode, apply ->
             val position = currentPositionMs()
             val current = state.value
@@ -702,6 +735,7 @@ internal class ExoPlayerEngine(
         built.renderers.videoWarmup = null
         built.renderers.audioWarmup = null
         fallback = null
+        retryWithoutPageCache = null
         discoveredSidecars = null
         endScrub()
         cache?.close()

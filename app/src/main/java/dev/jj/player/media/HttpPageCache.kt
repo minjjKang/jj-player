@@ -174,13 +174,16 @@ internal class HttpPageCache(
     private fun fetchPages(firstPage: Long, lastPage: Long) {
         val start = firstPage * PAGE_SIZE
         val lastOffset = lastPage * PAGE_SIZE
-        val end = lastOffset + minOf(PAGE_SIZE - 1L, Long.MAX_VALUE - lastOffset)
+        val rawEnd = lastOffset + minOf(PAGE_SIZE - 1L, Long.MAX_VALUE - lastOffset)
+        val knownLength = length
+        val end = if (knownLength > 0) minOf(rawEnd, knownLength - 1) else rawEnd
+        if (start > end) throw IOException("Position past end of media")
         val http = url.openConnection() as HttpURLConnection
         try {
             http.instanceFollowRedirects = false
             http.useCaches = false
-            http.connectTimeout = 3000
-            http.readTimeout = 5000
+            http.connectTimeout = 5000
+            http.readTimeout = 10000
             http.setRequestProperty("Range", "bytes=$start-$end")
             referer?.let { http.setRequestProperty("Referer", it) }
             http.setRequestProperty("Accept-Encoding", "identity")
@@ -198,9 +201,15 @@ internal class HttpPageCache(
                 ?: throw IOException("Missing byte range")
             val total = match.groupValues[3].toLongOrNull() ?: throw IOException("Unknown length")
             val last = minOf(end, total - 1)
-            if (start > last || match.groupValues[1].toLongOrNull() != start ||
-                match.groupValues[2].toLongOrNull() != last || (length >= 0 && total != length)
-            ) throw IOException("Unexpected byte range")
+            val respStart = match.groupValues[1].toLongOrNull()
+            val respEnd = match.groupValues[2].toLongOrNull()
+            // Some embedded HTTP proxies (e.g. NanoHTTPD) echo an unclamped upper bound on
+            // the first probe when length was unknown, or return an open-ended range up to EOF.
+            val validEnd = respEnd != null &&
+                (respEnd == last || (respEnd in last until total) || (respEnd == end && end >= total))
+            if (start > last || respStart != start || !validEnd || (length >= 0 && total != length)) {
+                throw IOException("Unexpected byte range")
+            }
             if (length < 0) {
                 validatorHeader = when {
                     http.getHeaderField("ETag")?.startsWith('"') == true -> "ETag"
@@ -228,6 +237,7 @@ internal class HttpPageCache(
                     }
                 }
             }
+            if (respEnd != last) http.disconnect()
         } catch (failure: Exception) {
             http.disconnect()
             throw failure

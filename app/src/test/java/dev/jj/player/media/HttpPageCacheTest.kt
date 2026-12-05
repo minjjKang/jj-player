@@ -62,4 +62,44 @@ class HttpPageCacheTest {
             workers.shutdownNow()
         }
     }
+
+    @Test
+    fun tailRangeIsClampedToKnownMediaLength() {
+        val page = HttpPageCache.PAGE_SIZE
+        val tailBytes = 57_311
+        val size = page * 10 + tailBytes
+        val requestedEnds = ConcurrentLinkedQueue<Int>()
+        val origin = URL(null, "http://media.invalid/video.mkv", object : URLStreamHandler() {
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                private val bounds by lazy {
+                    getRequestProperty("Range").removePrefix("bytes=").split('-').map(String::toInt)
+                }
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode() = HTTP_PARTIAL
+                override fun getHeaderField(name: String): String? {
+                    if (name != "Content-Range") return null
+                    // Mirror NanoHTTPD/Solid Explorer: echoing an unclamped end causes failure if not clamped.
+                    return "bytes ${bounds[0]}-${bounds[1]}/$size"
+                }
+                override fun getInputStream(): java.io.InputStream {
+                    val (start, end) = bounds
+                    requestedEnds.add(end)
+                    val available = minOf(end, size - 1) - start + 1
+                    return ByteArray(available) { ((start + it) % 251).toByte() }.inputStream()
+                }
+            }
+        })
+        HttpPageCache(origin, null, progressiveReadAhead = true).use { cache ->
+            assertEquals(page, cache.page(0).size)
+            assertEquals(size.toLong(), cache.length)
+            val tail = cache.page(10)
+            assertEquals(tailBytes, tail.size)
+            assertTrue("Expected tail range end to be clamped to ${size - 1}, got $requestedEnds",
+                requestedEnds.contains(size - 1))
+            assertTrue("Expected no out-of-bounds range end after length is known, got $requestedEnds",
+                requestedEnds.all { it <= size - 1 })
+        }
+    }
 }

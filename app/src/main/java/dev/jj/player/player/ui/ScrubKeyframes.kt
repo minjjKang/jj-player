@@ -36,7 +36,7 @@ internal class ScrubKeyframes(
     private val delegate: ExtractorsFactory = DefaultExtractorsFactory(),
     private val onInitialTrackFormat: ((Int, Format) -> Unit)? = null
 ) : ExtractorsFactory by delegate {
-    private data class Index(val map: TrackAwareSeekMap, val videoTracks: List<Int>)
+    private data class Index(val map: SeekMap, val videoTracks: List<Int>)
 
     @Volatile
     private var index: Index? = null
@@ -44,9 +44,14 @@ internal class ScrubKeyframes(
     fun nearestMs(positionMs: Long, videoTrack: Int = 0): Long? {
         val current = index ?: return null
         val trackId = current.videoTracks.getOrNull(videoTrack) ?: return null
-        if (!current.map.isSeekable(trackId)) return null
         val timeUs = positionMs * 1_000L
-        val points = current.map.getSeekPoints(timeUs, trackId)
+        val points = if (current.map is TrackAwareSeekMap) {
+            if (!current.map.isSeekable(trackId)) return null
+            current.map.getSeekPoints(timeUs, trackId)
+        } else {
+            if (!current.map.isSeekable) return null
+            current.map.getSeekPoints(timeUs)
+        }
         val before = points.first.timeUs
         val after = points.second.timeUs
         val nearest = if (timeUs - before <= after - timeUs) before else after
@@ -92,45 +97,44 @@ internal class ScrubKeyframes(
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
         observe(delegate.createExtractors(uri, responseHeaders))
 
-    private fun observe(extractors: Array<Extractor>): Array<Extractor> = extractors.apply {
-        for (i in indices) {
-            val extractor = this[i]
-            if (extractor is Mp4Extractor || extractor is MatroskaExtractor) {
-                this[i] = object : ForwardingExtractor(extractor) {
-                    override fun init(output: ExtractorOutput) {
-                        super.init(object : ForwardingExtractorOutput(output) {
-                            private val videoTracks = mutableListOf<Int>()
-                            private var firstAudioId: Int? = null
+    private fun observe(extractors: Array<Extractor>): Array<Extractor> = Array(extractors.size) { i ->
+        val extractor = extractors[i]
+        if (extractor is Mp4Extractor || extractor is MatroskaExtractor) {
+            object : ForwardingExtractor(extractor) {
+                override fun init(output: ExtractorOutput) {
+                    super.init(object : ForwardingExtractorOutput(output) {
+                        private val videoTracks = mutableListOf<Int>()
+                        private var firstAudioId: Int? = null
 
-                            override fun track(id: Int, type: Int): TrackOutput {
-                                if (type == C.TRACK_TYPE_VIDEO && id !in videoTracks) videoTracks += id
-                                if (type == C.TRACK_TYPE_AUDIO && firstAudioId == null) firstAudioId = id
-                                val track = super.track(id, type)
-                                val primary = when (type) {
-                                    C.TRACK_TYPE_VIDEO -> id == videoTracks.first()
-                                    C.TRACK_TYPE_AUDIO -> id == firstAudioId
-                                    else -> false
-                                }
-                                if (!primary || onInitialTrackFormat == null) return track
-                                return object : ForwardingTrackOutput(track) {
-                                    override fun format(format: Format) {
-                                        super.format(format)
-                                        onInitialTrackFormat.invoke(type, format)
-                                    }
+                        override fun track(id: Int, type: Int): TrackOutput {
+                            if (type == C.TRACK_TYPE_VIDEO && id !in videoTracks) videoTracks += id
+                            if (type == C.TRACK_TYPE_AUDIO && firstAudioId == null) firstAudioId = id
+                            val track = super.track(id, type)
+                            val primary = when (type) {
+                                C.TRACK_TYPE_VIDEO -> id == videoTracks.first()
+                                C.TRACK_TYPE_AUDIO -> id == firstAudioId
+                                else -> false
+                            }
+                            if (!primary || onInitialTrackFormat == null) return track
+                            return object : ForwardingTrackOutput(track) {
+                                override fun format(format: Format) {
+                                    super.format(format)
+                                    onInitialTrackFormat.invoke(type, format)
                                 }
                             }
+                        }
 
-                            override fun seekMap(seekMap: SeekMap) {
-                                if (seekMap is TrackAwareSeekMap && !seekMap.isEstimated && videoTracks.isNotEmpty()) {
-                                    index = Index(seekMap, videoTracks.toList())
-                                }
-                                super.seekMap(seekMap)
+                        override fun seekMap(seekMap: SeekMap) {
+                            val exact = if (seekMap is TrackAwareSeekMap) !seekMap.isEstimated else seekMap.isSeekable
+                            if (exact && seekMap.isSeekable && videoTracks.isNotEmpty()) {
+                                index = Index(seekMap, videoTracks.toList())
                             }
-                        })
-                    }
+                            super.seekMap(seekMap)
+                        }
+                    })
                 }
             }
-        }
+        } else extractor
     }
 
     /** Reads container headers on the IO dispatcher when the preview has not supplied an index. */
