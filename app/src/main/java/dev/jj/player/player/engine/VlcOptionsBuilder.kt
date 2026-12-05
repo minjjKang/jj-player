@@ -12,8 +12,10 @@ enum class VideoOutputMode(val label: String) {
     }
 }
 
+const val DEFAULT_NETWORK_CACHING_MS = 1_500
+
 data class VlcEngineConfig(
-    val networkCachingMs: Int = 1500,
+    val networkCachingMs: Int = DEFAULT_NETWORK_CACHING_MS,
     val audioLanguage: String = "",
     val subtitleLanguage: String = "",
     val timeStretch: Boolean = true,

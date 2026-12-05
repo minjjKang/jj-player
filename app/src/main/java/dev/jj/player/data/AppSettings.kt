@@ -1,6 +1,7 @@
 package dev.jj.player.data
 
 import dev.jj.player.player.engine.AspectMode
+import dev.jj.player.player.engine.DEFAULT_NETWORK_CACHING_MS
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.OrientationMode
 import dev.jj.player.player.engine.VideoOutputMode
@@ -88,7 +89,7 @@ data class AppSettings(
     val useCutoutArea: Boolean = true,
 
     // Network & Advanced
-    val networkCachingMs: Int = 1500, // 200..10000
+    val networkCachingMs: Int = DEFAULT_NETWORK_CACHING_MS, // 200..10000
     val userAgent: String = "",
     val extraLibVlcOptions: String = "",
     val verboseLogs: Boolean = false,

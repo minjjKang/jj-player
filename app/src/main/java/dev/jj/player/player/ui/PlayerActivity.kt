@@ -132,7 +132,6 @@ import dev.jj.player.player.engine.ActiveVlcDialog
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.ExoPlayerEngine
-import dev.jj.player.player.engine.NetworkReadRecovery
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
@@ -624,13 +623,17 @@ class PlayerActivity : ComponentActivity() {
             currentSettings = loadedSettings
             applyWindowSettings(loadedSettings)
 
-            uiPlaylist = withContext(Dispatchers.IO) {
-                if (request.playlistUris.isNotEmpty()) {
-                    FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
-                } else {
-                    UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
-                        ?.let(FolderPlaylist::fromLocalFile)
+            uiPlaylist = null
+            launch {
+                val playlist = withContext(Dispatchers.IO) {
+                    if (request.playlistUris.isNotEmpty()) {
+                        FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
+                    } else {
+                        UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
+                            ?.let(FolderPlaylist::fromLocalFile)
+                    }
                 }
+                if (currentRequest == request) uiPlaylist = playlist
             }
 
             val saved = if (loadedSettings.rememberPerFileState) repository.getState(request.uri) else null
@@ -1120,6 +1123,7 @@ private fun PlayerGestureScreen(
         val uri = state.uri
         var submittedGeneration: Long? = null
         var submittedTargetMs = 0L
+        var originMs = 0L
         var activePreview: ScrubVideoPreview? = null
         fun submitSeek(targetMs: Long, fast: Boolean) {
             if (engine != null && engine.state.value.uri == uri) {
@@ -1143,6 +1147,7 @@ private fun PlayerGestureScreen(
             pauseForPreview = {
                 activePreview = latestPreview
                 submittedGeneration = null
+                originMs = engine?.currentPositionMs() ?: latestState.positionMs
                 engine?.pauseForSeekPreview()
             },
             resumeAfterPreview = {
@@ -1150,22 +1155,32 @@ private fun PlayerGestureScreen(
                 handOffPreview()
                 activePreview = null
             },
-            showIndependentPreview = { target, snapped -> activePreview?.showFrame(target, snapped) == true },
+            showIndependentPreview = { target, snapped ->
+                activePreview?.showFrame(target, snapped, scrubPrecision != PrecisionLevel.NORMAL) == true
+            },
             nearestKeyframeMs = ::nearestKeyframeMs,
-            onPreviewSettled = { handOffPreview() },
             seekSyncFrame = { submitSeek(it, fast = true) },
-            seekExactly = { submitSeek(it, fast = false) }
+            seekExactly = { target ->
+                val video = latestState.videoMeta
+                val largeJump = video != null && maxOf(video.width, video.height) >= 1920 &&
+                    scrubPrecision == PrecisionLevel.NORMAL && kotlin.math.abs(target - originMs) >= 1_000
+                val sync = if (largeJump && latestState.videoTracks.count { it.id >= 0 } <= 1) {
+                    keyframes.nearestMs(target)
+                } else null
+                val playbackTarget = sync?.takeIf { kotlin.math.abs(it - target) <= 3_000 } ?: target
+                submitSeek(playbackTarget, fast = largeJump && sync == null)
+            }
         )
     }
 
-    fun startSeekPreview() {
+    fun startSeekPreview(fromBar: Boolean = false) {
         val video = latestState.videoMeta
         val uri = latestState.uri
         val local = engine?.isLocalMedia() == true
         seekScrubber.onStart(
             isLocalMedia = local,
-            prepareDuringDrag = local || ((uri?.scheme == "http" || uri?.scheme == "https") &&
-                !NetworkReadRecovery.isLoopbackHost(uri?.host)),
+            prepareDuringDrag = local || uri?.scheme in setOf("http", "https", "smb"),
+            prepareFirstTarget = fromBar,
             highResolution = video == null || maxOf(video.width, video.height).let { it == 0 || it >= 1920 }
         )
     }
@@ -1221,10 +1236,14 @@ private fun PlayerGestureScreen(
                 }
 
                 override fun onSeekStart() {
+                    scrubPrecision = PrecisionLevel.NORMAL
                     startSeekPreview()
                 }
 
-                override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel) = seekScrubber.onUpdate(targetMs)
+                override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel): Long {
+                    scrubPrecision = precision
+                    return seekScrubber.onUpdate(targetMs)
+                }
 
                 override fun onSeekCommit(targetMs: Long) {
                     finishSeekPreview(targetMs)
@@ -1618,13 +1637,13 @@ private fun PlayerGestureScreen(
                         seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
                         isScrubbing = true
                         scrubPrecision = PrecisionLevel.NORMAL
-                        startSeekPreview()
+                        startSeekPreview(fromBar = true)
                         scrubPositionMs = seekScrubber.onUpdate(startTarget)
                     },
                     onScrubMove = { target, precision, precisionChanged ->
                         overlayInteractionTick++
-                        scrubPositionMs = seekScrubber.onUpdate(target)
                         scrubPrecision = precision
+                        scrubPositionMs = seekScrubber.onUpdate(target)
                         if (precisionChanged) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }

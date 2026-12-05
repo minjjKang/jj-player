@@ -46,6 +46,10 @@ internal class LoopbackSeekScheduler(
         if (sawBuffering) rearmTimeout(seekTimeoutMs)
     }
 
+    fun flushPending() {
+        if (pending != null) finishSeek()
+    }
+
     private fun rearmTimeout(delayMs: Long) {
         cancelTimeout(timeout)
         postTimeout(timeout, delayMs)

@@ -23,6 +23,7 @@ class SeekScrubber(
     private var active = false
     private var isLocalMedia = false
     private var prepareDuringDrag = false
+    private var prepareFirstTarget = false
     private var intervalMs = localIntervalMs
     private var submittedMs: Long? = null
     private var pendingMs: Long? = null
@@ -39,16 +40,18 @@ class SeekScrubber(
     fun onStart(
         isLocalMedia: Boolean,
         highResolution: Boolean = false,
-        prepareDuringDrag: Boolean = isLocalMedia
+        prepareDuringDrag: Boolean = isLocalMedia,
+        prepareFirstTarget: Boolean = false
     ) {
         onCancel()
         active = true
         this.isLocalMedia = isLocalMedia
         this.prepareDuringDrag = prepareDuringDrag
-        useSyncFrames = isLocalMedia && highResolution && seekSyncFrame != null
+        this.prepareFirstTarget = prepareFirstTarget
+        useSyncFrames = (isLocalMedia || prepareDuringDrag) && highResolution && seekSyncFrame != null
         // Give long GOPs time to produce a picture. A ready decoder still dispatches immediately.
         intervalMs = when {
-            useSyncFrames -> 100L
+            useSyncFrames -> if (isLocalMedia) 100L else localIntervalMs
             highResolution && decoderReadyCount() != null -> maxOf(localIntervalMs, 1_000L)
             else -> localIntervalMs
         }
@@ -79,7 +82,7 @@ class SeekScrubber(
             dispatchJob = null
             independentTargetMs = null
         }
-        if (!isLocalMedia) return targetMs
+        if (!isLocalMedia && !prepareDuringDrag) return targetMs
         pendingExact = snapped || !useSyncFrames
         pendingMs = targetMs.takeUnless { it == submittedMs && (!pendingExact || submittedExact) }
         if (pendingMs == null || dispatchJob?.isActive == true) return targetMs
@@ -106,7 +109,9 @@ class SeekScrubber(
 
     private fun preparePlayback(targetMs: Long, snapped: Boolean) {
         val now = nowMs()
-        if (snapped && isLocalMedia && targetMs != submittedMs && (submittedMs == null || now - submittedAtMs >= 100L ||
+        if (prepareFirstTarget && submittedMs == null) {
+            submit(targetMs, exact = true)
+        } else if (snapped && isLocalMedia && targetMs != submittedMs && (submittedMs == null || now - submittedAtMs >= 100L ||
                 (submittedGeneration != null && decoderReadyCount() != submittedGeneration))) {
             submit(targetMs, exact = true)
         }

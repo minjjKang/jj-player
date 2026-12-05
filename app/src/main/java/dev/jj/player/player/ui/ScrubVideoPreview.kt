@@ -18,6 +18,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -58,12 +59,12 @@ internal class ScrubVideoPreview(
     private var correctedOutput: OutputFrame? = null
     private var networkLeadMs = 160L
     private var handoff: Runnable? = null
+    private val idleRelease = Runnable { if (!dragging && handoff == null) release() }
     private var lastInputMs = 0L
     private var lastPositionMs = 0L
     private var lastStepMs = 0L
     private var requestedMs: Long? = null
     private var toleranceUs = 0L
-    private var stopped = false
 
     var aspectMode = AspectMode.FIT
         set(value) {
@@ -82,23 +83,26 @@ internal class ScrubVideoPreview(
     private val available get() = !failed && isAttachedToWindow && windowVisibility == VISIBLE
 
     fun warm(positionMs: Long) {
+        removeCallbacks(idleRelease)
         if (!available || player != null) return
         if (network && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) return
-        open(positionMs, warm = true)
+        open(positionMs)
     }
 
     fun cool() {
-        if (!dragging && handoff == null) release()
+        removeCallbacks(idleRelease)
+        if (!onDevice && player != null) postDelayed(idleRelease, 30_000)
     }
 
-    fun showFrame(positionMs: Long, snapped: Boolean): Boolean {
+    fun showFrame(positionMs: Long, snapped: Boolean, precise: Boolean): Boolean {
         if (!available) return false
+        removeCallbacks(idleRelease)
         cancelHandoff()
         val now = SystemClock.uptimeMillis()
         val elapsedMs = now - lastInputMs
         val stepMs = positionMs - lastPositionMs
-        // Bound both the lead and the seek tolerance in finger travel time. A reversal starts exact.
-        val continuing = !snapped && dragging && elapsedMs in 5..80 &&
+        // Extrapolate only while the finger continues in the same direction.
+        val continuing = !snapped && !precise && dragging && elapsedMs in 5..80 &&
             ((stepMs > 0 && lastStepMs > 0) || (stepMs < 0 && lastStepMs < 0))
         val output = lastOutput
         if (!continuing) {
@@ -118,36 +122,29 @@ internal class ScrubVideoPreview(
         } else {
             0L
         }
-        val toleranceMs = if (continuing) {
-            (abs(stepMs).coerceAtMost(4_000) * 150 / elapsedMs).coerceAtMost(4_000)
-        } else if (!dragging && abs(positionMs - (requestedMs ?: positionMs)) > 1_000) {
-            3_000L
-        } else {
-            0L
-        }
         lastInputMs = now
         lastPositionMs = positionMs
         lastStepMs = stepMs
         dragging = true
-        if (stopped) rendered = false
-        if (rendered) alpha = 1f
-        val decoder = player ?: return open(positionMs, warm = false, snapped = snapped)
+        val decoder = player ?: return open(positionMs, precise)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-        val windowUs = toleranceMs / 100 * 100_000
         val predictedMs = (positionMs + leadMs).coerceIn(0, duration)
-        val syncMs = if (!snapped && windowUs > 0) keyframes.nearestMs(predictedMs) else null
-        if (snapped) {
-            seek(decoder, positionMs, 1_000L)
-        } else if (syncMs != null && abs(syncMs - predictedMs) <= windowUs / 1_000L) {
-            // Several consecutive pointer positions often resolve to the same sample.
-            seek(decoder, syncMs, 1_000L)
-        } else {
-            seek(decoder, predictedMs, windowUs)
+        // Small forward steps can reuse the running decoder instead of repeating a sync picture.
+        val incremental = continuing && stepMs > 0 && output != null &&
+            predictedMs - output.positionMs in 1..750
+        val syncMs = when {
+            precise || incremental -> null
+            snapped -> positionMs
+            else -> keyframes.nearestMs(predictedMs)
         }
-        if (stopped) {
-            stopped = false
-            decoder.prepare()
+        val targetMs = syncMs ?: predictedMs
+        if (rendered && (alpha > 0f || requestedMs == targetMs)) alpha = 1f
+        val allowedErrorUs = when {
+            precise || incremental -> 0L
+            syncMs == null -> Long.MAX_VALUE
+            else -> 1_000L
         }
+        seek(decoder, targetMs, allowedErrorUs)
         return true
     }
 
@@ -161,23 +158,26 @@ internal class ScrubVideoPreview(
         decoder.seekTo(positionMs)
     }
 
-    private fun open(positionMs: Long, warm: Boolean, snapped: Boolean = false): Boolean {
+    private fun open(positionMs: Long, precise: Boolean = false): Boolean {
         try {
             val output = TextureView(context)
             texture = output
             addView(output, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
             val load = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(1_000, 6_000, 100, 100)
-                .setBackBuffer(8_000, true)
-                .setTargetBufferBytes(16 * 1024 * 1024)
+                .setBufferDurationsMs(100, 500, 50, 100)
+                .setTargetBufferBytes(2 * 1024 * 1024)
                 .build()
             val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), keyframes)
+            val upstream = if (network && !hlsPlaylist) {
+                DataSource.Factory { PreviewHttpDataSource(http.createDataSource()) }
+            } else http
+            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream), keyframes)
             val decoder = ExoPlayer.Builder(context).setMediaSourceFactory(sources).setLoadControl(load).build()
             player = decoder
             decoder.volume = 0f
             decoder.setVideoFrameMetadataListener { timeUs, _, _, _ ->
                 lastOutput = OutputFrame(timeUs / 1_000L, SystemClock.uptimeMillis())
+                post { if (player === decoder && (dragging || handoff != null) && rendered) alpha = 1f }
             }
             decoder.trackSelectionParameters = decoder.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
@@ -185,11 +185,7 @@ internal class ScrubVideoPreview(
                 .setMaxVideoSize(960, 540)
                 .build()
             decoder.setScrubbingModeEnabled(true)
-            toleranceUs = when {
-                warm -> Long.MAX_VALUE
-                snapped -> 1_000L
-                else -> 0L
-            }
+            toleranceUs = if (precise) 0L else Long.MAX_VALUE
             decoder.setSeekParameters(SeekParameters(toleranceUs, toleranceUs))
             requestedMs = positionMs
             decoder.addListener(object : Player.Listener {
@@ -217,7 +213,7 @@ internal class ScrubVideoPreview(
                 override fun onRenderedFirstFrame() {
                     if (player === decoder) {
                         rendered = true
-                        if (dragging) alpha = 1f
+                        if (dragging || handoff != null) alpha = 1f
                     }
                 }
 
@@ -236,31 +232,18 @@ internal class ScrubVideoPreview(
         }
     }
 
-    private fun freeze() {
-        if (!dragging) return
-        if (!stopped) {
-            player?.stop()
-            stopped = true
-        }
-    }
-
     fun finishWhenReady(ready: () -> Boolean) {
-        freeze()
         cancelHandoff()
-        val showing = alpha > 0f
+        val hasPreview = dragging && player != null
         dragging = false
-        if (!showing) {
-            if (!onDevice) release()
-            return
-        }
+        cool()
+        if (!hasPreview) return
         val deadline = SystemClock.uptimeMillis() + 1_800
         val check = object : Runnable {
             override fun run() {
                 if (ready() || SystemClock.uptimeMillis() >= deadline) {
                     alpha = 0f
-                    // Give the compositor a refresh before release can block the UI thread.
                     handoff = null
-                    if (!onDevice) handoff = Runnable { release() }.also { postOnAnimation(it) }
                 } else {
                     postOnAnimation(this)
                 }
@@ -281,6 +264,7 @@ internal class ScrubVideoPreview(
     }
 
     private fun release() {
+        removeCallbacks(idleRelease)
         cancelHandoff()
         dragging = false
         alpha = 0f
@@ -291,7 +275,7 @@ internal class ScrubVideoPreview(
         texture?.let(::removeView)
         texture = null
         requestedMs = null
-        stopped = false
+        lastOutput = null
         videoSize = VideoSize.UNKNOWN
     }
 

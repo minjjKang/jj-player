@@ -359,8 +359,16 @@ class VlcPlayerEngine(
         }
 
         decoderMode.applyTo(media)
-        if (UriResolver.isOnDeviceStorage(uri) && config.extraOptions.isBlank()) {
-            media.addOption(":file-caching=100")
+        if (config.extraOptions.isBlank()) {
+            if (UriResolver.isOnDeviceStorage(uri)) {
+                media.addOption(":file-caching=50")
+            } else if (!recoveringNetwork && config.networkCachingMs == DEFAULT_NETWORK_CACHING_MS &&
+                (uri.scheme == "smb" || (isHttpMedia() &&
+                    uri.lastPathSegment?.substringAfterLast('.')?.lowercase() in PROGRESSIVE_EXTENSIONS))
+            ) {
+                // Use a short preroll for file playback. Recovery uses the full configured cache.
+                media.addOption(":network-caching=250")
+            }
         }
         // Limit dav1d's decode queue and leave CPU time for audio and output during preroll.
         // An explicit thread count (including auto in the advanced options) takes precedence.
@@ -463,6 +471,7 @@ class VlcPlayerEngine(
     }
 
     override fun resumeAfterSeekPreview() {
+        loopbackSeekScheduler.flushPending()
         if (!resumeAfterScrub) return
         resumeAfterScrub = false
         // A short tap can end before VLC reports the pause requested on touch-down.
@@ -996,6 +1005,7 @@ class VlcPlayerEngine(
         }
     }
     companion object {
+        private val PROGRESSIVE_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "avi")
         private const val LOCAL_DAV1D_THREADS = 4
     }
 }
