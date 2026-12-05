@@ -169,6 +169,7 @@ class VlcPlayerEngine(
             _state.update {
                 it.copy(
                     isPlaying = false,
+                    isBuffering = false,
                     isSeekable = false,
                     positionMs = backgroundResumePositionMs,
                     ended = false
@@ -334,7 +335,7 @@ class VlcPlayerEngine(
                 title = title,
                 isPlaying = false,
                 isSeekable = false,
-                bufferingPct = 0f,
+                isBuffering = true,
                 positionMs = initialPositionMs,
                 durationMs = 0L,
                 playbackRate = playbackRate,
@@ -362,7 +363,7 @@ class VlcPlayerEngine(
                 inputTerminated = true
                 reconnectAfterReadFailure()
             } else {
-                _state.update { it.copy(errorMessage = "URI를 열 수 없습니다: $uri") }
+                _state.update { it.copy(isBuffering = false, errorMessage = "URI를 열 수 없습니다: $uri") }
             }
             return
         }
@@ -497,7 +498,7 @@ class VlcPlayerEngine(
         runCatching { mediaPlayer.stop() }
         stopDiagnostics(clearModules = true)
         closeCurrentPfd()
-        _state.update { it.copy(isPlaying = false, isSeekable = false) }
+        _state.update { it.copy(isPlaying = false, isBuffering = false, isSeekable = false) }
     }
 
     override fun togglePlayPause() {
@@ -650,6 +651,7 @@ class VlcPlayerEngine(
             _state.update {
                 it.copy(
                     positionMs = resumePosition,
+                    isBuffering = false,
                     fallbackNotice = null,
                     errorMessage = appContext.getString(message)
                 )
@@ -862,7 +864,7 @@ class VlcPlayerEngine(
             frames = frames,
             modules = modules,
             thermalStatus = thermalStatus,
-            stablePlayback = !backgrounded && current.bufferingPct >= 100f &&
+            stablePlayback = !backgrounded && !current.isBuffering &&
                 attachedToViews && now >= diagnosticsStableAfterMs,
             expectedOutputFps = current.videoMeta?.sourceFps?.times(current.playbackRate)
         )
@@ -884,11 +886,12 @@ class VlcPlayerEngine(
         if (released || inputTerminated) return
         when (event.type) {
             MediaPlayer.Event.Opening -> {
-                _state.update { it.copy(bufferingPct = 0f, ended = false) }
+                _state.update { it.copy(isBuffering = true, ended = false) }
             }
             MediaPlayer.Event.Buffering -> {
-                if (_state.value.bufferingPct >= 100f && event.buffering < 100f) resetDiagnosticWindow()
-                _state.update { it.copy(bufferingPct = event.buffering) }
+                val buffering = event.buffering < 100f
+                if (!_state.value.isBuffering && buffering) resetDiagnosticWindow()
+                _state.update { it.copy(isBuffering = buffering) }
                 loopbackSeekScheduler.onBuffering(event.buffering)
             }
             MediaPlayer.Event.Playing -> {
@@ -919,7 +922,7 @@ class VlcPlayerEngine(
                     it.copy(
                         isPlaying = true,
                         isSeekable = seekable,
-                        bufferingPct = 100f,
+                        isBuffering = false,
                         durationMs = length,
                         ended = false
                     )
@@ -943,14 +946,14 @@ class VlcPlayerEngine(
             MediaPlayer.Event.Stopped -> {
                 loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
-                _state.update { it.copy(isPlaying = false, isSeekable = false) }
+                _state.update { it.copy(isPlaying = false, isBuffering = false, isSeekable = false) }
             }
             MediaPlayer.Event.EndReached -> {
                 resumeAfterScrub = false
                 inputTerminated = true
                 loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
-                _state.update { it.copy(isPlaying = false, isSeekable = false) }
+                _state.update { it.copy(isPlaying = false, isBuffering = false, isSeekable = false) }
                 val current = _state.value
                 val unexpectedEnd = NetworkReadRecovery.shouldReconnectOnEnd(
                     isNetwork = current.uri != null && !isLocalMedia(),
@@ -987,7 +990,7 @@ class VlcPlayerEngine(
                 inputTerminated = true
                 loopbackSeekScheduler.clear()
                 stopDiagnostics(clearModules = true)
-                _state.update { it.copy(isPlaying = false, isSeekable = false) }
+                _state.update { it.copy(isPlaying = false, isBuffering = false, isSeekable = false) }
                 val current = _state.value
                 if (rangeServer != null || (recoveringNetworkInput && !hasPlayedCurrentInput) ||
                     hasRecentHttpSampleFailure() || shouldReconnectAfterStartupFailure(current)

@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -107,6 +108,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1669,8 +1672,6 @@ private fun PlayerGestureScreen(
                     onTrackWidthChanged = { seekBarWidthPx = it },
                     displayPosMs = displayPosMs,
                     durationMs = state.durationMs,
-                    isPlaying = state.isPlaying,
-                    bufferingPct = state.bufferingPct,
                     playbackRate = state.playbackRate,
                     showRemainingTime = showRemainingTime,
                     isScrubbing = isScrubbing,
@@ -1750,6 +1751,18 @@ private fun PlayerGestureScreen(
                         }
                     }
                 }
+            }
+
+            if (!inPipMode && state.isBuffering) {
+                val bufferingLabel = stringResource(R.string.buffering)
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(if (showControls) 76.dp else 48.dp)
+                        .semantics { contentDescription = bufferingLabel },
+                    color = colors.accent,
+                    trackColor = colors.overlaySurface
+                )
             }
 
             if (showControls) {
@@ -2321,8 +2334,6 @@ private fun BottomSeekBarContainer(
     onTrackWidthChanged: (Int) -> Unit,
     displayPosMs: Long,
     durationMs: Long,
-    isPlaying: Boolean,
-    bufferingPct: Float,
     playbackRate: Float,
     showRemainingTime: Boolean,
     isScrubbing: Boolean,
@@ -2411,9 +2422,6 @@ private fun BottomSeekBarContainer(
             }
             if (playbackRate != 1f) {
                 PlayerStatusPill(stringResource(R.string.playback_rate_value, playbackRate))
-            }
-            if (bufferingPct < 100f && !isPlaying) {
-                PlayerStatusPill(stringResource(R.string.buffering_percent, bufferingPct.toInt()))
             }
         }
 

@@ -106,7 +106,7 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
             it.copy(
                 isPlaying = player.isPlaying, positionMs = currentPositionMs(),
                 durationMs = player.duration.coerceAtLeast(0), isSeekable = player.isCurrentMediaItemSeekable,
-                bufferingPct = if (player.playbackState == Player.STATE_BUFFERING) player.bufferedPercentage.toFloat() else 100f,
+                isBuffering = player.playbackState == Player.STATE_BUFFERING,
                 ended = player.playbackState == Player.STATE_ENDED, diagnostics = diagnostics,
                 videoMeta = format?.let { f -> VideoTrackMeta(f.sampleMimeType, f.width, f.height,
                     (f.frameRate * 1000).roundToInt(), 1000) }
