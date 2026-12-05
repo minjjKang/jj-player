@@ -87,6 +87,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -126,7 +127,9 @@ import dev.jj.player.data.SettingsRepository
 import dev.jj.player.entry.IntentParser
 import dev.jj.player.entry.PlayRequest
 import dev.jj.player.media.FolderPlaylist
+import dev.jj.player.media.PlaybackRangeServer
 import dev.jj.player.media.UriResolver
+import dev.jj.player.player.engine.VlcPlayerEngine
 import dev.jj.player.settings.SettingsActivity
 import dev.jj.player.player.engine.ActiveVlcDialog
 import dev.jj.player.player.engine.AspectMode
@@ -168,12 +171,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.videolan.libvlc.util.VLCVideoLayout
+import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
@@ -194,9 +202,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var volumeController: VolumeController
 
     private val engineFlow = MutableStateFlow<PlayerEngine?>(null)
-    private var serviceBinder: PlaybackService.LocalBinder? = null
+    private val serviceBinder = MutableStateFlow<PlaybackService.LocalBinder?>(null)
     private var serviceBound = false
-    private var pendingRequest: PlayRequest? = null
     private var attachedLayout: VLCVideoLayout? = null
 
     private var transientInfoMsg by mutableStateOf<String?>(null)
@@ -216,32 +223,30 @@ class PlayerActivity : ComponentActivity() {
     private var uiAbEndMs by mutableStateOf<Long?>(null)
     private var uiSleepRemainingSec by mutableStateOf<Int?>(null)
     private var sleepTimerJob: Job? = null
-    private var currentRequest by mutableStateOf<PlayRequest?>(null)
+    private var currentRequest by mutableStateOf<PlayRequest?>(null, referentialEqualityPolicy())
     private var currentSettings by mutableStateOf(AppSettings())
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as? PlaybackService.LocalBinder ?: return
-            serviceBinder = binder
             val engine = binder.getEngine()
-            serviceBound = true
             engineFlow.value = engine
-            attachedLayout?.let { engine.attachVideoLayout(it) }
-            pendingRequest?.let { req ->
-                pendingRequest = null
-                prepareAndOpen(req)
-            }
+            attachedLayout?.let { engine?.attachVideoLayout(it) }
+            serviceBinder.value = binder
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            serviceBound = false
-            serviceBinder = null
+            serviceBinder.value = null
             engineFlow.value = null
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!dev.jj.player.BuildConfig.EXOPLAYER_EXPERIMENT) {
+            // Link the VLC libraries while the main thread creates the window and binds the service.
+            lifecycleScope.launch(Dispatchers.IO) { org.videolan.libvlc.LibVLC.loadLibraries() }
+        }
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -289,11 +294,11 @@ class PlayerActivity : ComponentActivity() {
             finish()
             return
         }
-        pendingRequest = initialRequest
+        prepareAndOpen(initialRequest)
 
         val serviceIntent = Intent(this, PlaybackService::class.java)
         startService(serviceIntent)
-        bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        serviceBound = bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
         lifecycleScope.launch {
             while (true) {
@@ -523,13 +528,8 @@ class PlayerActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val req = IntentParser.parse(intent) ?: return
-        val engine = engineFlow.value
-        if (engine != null) {
-            persistCurrentState(engine.state.value)
-            prepareAndOpen(req)
-        } else {
-            pendingRequest = req
-        }
+        engineFlow.value?.let { persistCurrentState(it.state.value) }
+        prepareAndOpen(req)
     }
 
     override fun onStart() {
@@ -615,28 +615,20 @@ class PlayerActivity : ComponentActivity() {
 
     private fun prepareAndOpen(request: PlayRequest) {
         currentRequest = request
+        uiPlaylist = null
+        uiResumePrompt = null
         uiAbStartMs = null
         uiAbEndMs = null
         val fromStart = intent.getBooleanExtra("from_start", false)
         lifecycleScope.launch {
+            val stateRead = async(Dispatchers.IO) { repository.getState(request.uri) }
             val loadedSettings = settingsRepository.current()
+            if (currentRequest !== request) return@launch
             currentSettings = loadedSettings
             applyWindowSettings(loadedSettings)
 
-            uiPlaylist = null
-            launch {
-                val playlist = withContext(Dispatchers.IO) {
-                    if (request.playlistUris.isNotEmpty()) {
-                        FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
-                    } else {
-                        UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
-                            ?.let(FolderPlaylist::fromLocalFile)
-                    }
-                }
-                if (currentRequest == request) uiPlaylist = playlist
-            }
-
-            val saved = if (loadedSettings.rememberPerFileState) repository.getState(request.uri) else null
+            val saved = if (loadedSettings.rememberPerFileState) stateRead.await() else null
+            if (currentRequest !== request) return@launch
             val hasResumePoint = !fromStart && request.startPositionMs == 0L && MediaStateRepository.shouldPromptResume(saved)
 
             if (hasResumePoint) {
@@ -687,7 +679,25 @@ class PlayerActivity : ComponentActivity() {
         val title = request.title ?: request.uri.lastPathSegment ?: request.uri.toString()
 
         lifecycleScope.launch {
-            val prepared = withContext(Dispatchers.IO) {
+            var pendingServer: PlaybackRangeServer? = null
+            // Completion runs after child probes finish, including on cancellation or a superseding intent.
+            coroutineContext.job.invokeOnCompletion { pendingServer?.close() }
+            val rangeProbe = async(Dispatchers.IO) {
+                val extension = request.uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
+                if (request.uri.scheme in setOf("http", "https") && request.uri.userInfo == null &&
+                    request.httpReferer.isNullOrBlank() && settings.extraLibVlcOptions.isBlank() &&
+                    extension != null && extension in VlcPlayerEngine.PROGRESSIVE_EXTENSIONS
+                ) {
+                    val agent = request.httpUserAgent?.ifBlank { null } ?: settings.userAgent.ifBlank { null }
+                    val url = try {
+                        URL(request.uri.toString())
+                    } catch (_: java.net.MalformedURLException) {
+                        return@async
+                    }
+                    pendingServer = PlaybackRangeServer.open(url, agent, extension)
+                }
+            }
+            val subtitleRead = async(Dispatchers.IO) {
                 val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
                 saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
                     runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
@@ -710,13 +720,15 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            if (currentRequest != request || isFinishing) return@launch
-            val binder = serviceBinder ?: return@launch
+            val binder = serviceBinder.filterNotNull().first()
+            if (currentRequest !== request || isFinishing) return@launch
             val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
-            val supportsExperiment = request.uri.scheme in setOf("content", "file") &&
-                decoderMode == DecoderMode.AUTO && prepared.isEmpty() &&
+            val supportsExperiment = dev.jj.player.BuildConfig.EXOPLAYER_EXPERIMENT &&
+                request.uri.scheme in setOf("content", "file") &&
+                decoderMode == DecoderMode.AUTO && subtitleRead.await().isEmpty() &&
                 (saved?.spuDelayUs ?: 0L) == 0L && (saved?.audioDelayUs ?: 0L) == 0L &&
                 settings.extraLibVlcOptions.isBlank()
+            if (currentRequest !== request || isFinishing) return@launch
             val activeEngine = binder.engineForNextMedia(
                 settings.toVlcEngineConfig(keystore, filesDir), supportsExperiment
             )
@@ -732,7 +744,13 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
             }
-            if (currentRequest != request || engineFlow.value !== activeEngine || isFinishing) return@launch
+            val prepared = subtitleRead.await()
+            rangeProbe.await()
+            if (currentRequest !== request || engineFlow.value !== activeEngine || isFinishing) return@launch
+            if (activeEngine is VlcPlayerEngine) {
+                activeEngine.rangeServer = pendingServer
+                pendingServer = null
+            }
             uiPreparedSubtitles = prepared
             val firstSource = prepared.firstOrNull()?.sourceUri
             val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
@@ -761,6 +779,17 @@ class PlayerActivity : ComponentActivity() {
                 httpUserAgent = request.httpUserAgent,
                 httpReferer = request.httpReferer
             )
+            if (uiPlaylist == null) {
+                val playlist = withContext(Dispatchers.IO) {
+                    if (request.playlistUris.isNotEmpty()) {
+                        FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
+                    } else {
+                        UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
+                            ?.let(FolderPlaylist::fromLocalFile)
+                    }
+                }
+                if (currentRequest === request) uiPlaylist = playlist
+            }
         }
     }
 
@@ -1094,8 +1123,9 @@ private fun PlayerGestureScreen(
     val userAgent = request?.httpUserAgent?.takeIf { it.isNotBlank() } ?: appSettings.userAgent.ifBlank { null }
     val referer = request?.httpReferer
     val keyframes = remember(engine, state.uri, userAgent, referer) { ScrubKeyframes() }
-    val preview = remember(keyframes, previewUri) {
-        previewUri?.let { ScrubVideoPreview(context, it, userAgent, keyframes) }
+    val pageCache = (engine as? VlcPlayerEngine)?.rangeServer?.cache
+    val preview = remember(keyframes, previewUri, pageCache) {
+        previewUri?.let { ScrubVideoPreview(context, it, userAgent, keyframes, pageCache) }
     }
     LaunchedEffect(preview, overlayVisible) {
         if (overlayVisible || preview?.onDevice == true) {
@@ -1123,14 +1153,27 @@ private fun PlayerGestureScreen(
         val uri = state.uri
         var submittedGeneration: Long? = null
         var submittedTargetMs = 0L
+        var submittedFast = false
         var originMs = 0L
         var activePreview: ScrubVideoPreview? = null
+        var pauseJob: Job? = null
         fun submitSeek(targetMs: Long, fast: Boolean) {
             if (engine != null && engine.state.value.uri == uri) {
+                if (activePreview != null && submittedTargetMs == targetMs && submittedFast == fast) return
                 submittedGeneration = engine.previewGeneration()
                 submittedTargetMs = targetMs
+                submittedFast = fast
                 engine.seekTo(targetMs, fast)
             }
+        }
+        fun isLargeJump(target: Long): Boolean {
+            val video = latestState.videoMeta ?: return false
+            return maxOf(video.width, video.height) >= 1920 && scrubPrecision == PrecisionLevel.NORMAL &&
+                abs(target - originMs) >= 1_000
+        }
+        fun playbackAnchor(target: Long): Long? {
+            if (!isLargeJump(target) || latestState.videoTracks.count { it.id >= 0 } > 1) return null
+            return keyframes.nearestMs(target)?.takeIf { abs(it - target) <= 3_000 }
         }
         fun handOffPreview() {
             val generation = submittedGeneration
@@ -1147,10 +1190,21 @@ private fun PlayerGestureScreen(
             pauseForPreview = {
                 activePreview = latestPreview
                 submittedGeneration = null
+                submittedTargetMs = -1L
                 originMs = engine?.currentPositionMs() ?: latestState.positionMs
-                engine?.pauseForSeekPreview()
+                if (activePreview != null && latestState.isPlaying) {
+                    // A tap can seek a running input directly. Pause only if the gesture continues.
+                    pauseJob = scope.launch {
+                        delay(android.view.ViewConfiguration.getTapTimeout().toLong())
+                        if (engine?.state?.value?.uri == uri) engine?.pauseForSeekPreview()
+                    }
+                } else {
+                    engine?.pauseForSeekPreview()
+                }
             },
             resumeAfterPreview = {
+                pauseJob?.cancel()
+                pauseJob = null
                 if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview()
                 handOffPreview()
                 activePreview = null
@@ -1158,17 +1212,15 @@ private fun PlayerGestureScreen(
             showIndependentPreview = { target, snapped ->
                 activePreview?.showFrame(target, snapped, scrubPrecision != PrecisionLevel.NORMAL) == true
             },
+            onPreviewSettled = { target ->
+                if (snapTrack == null) activePreview?.showFrame(target, snapped = false, precise = true)
+            },
             nearestKeyframeMs = ::nearestKeyframeMs,
+            playbackAnchorMs = ::playbackAnchor,
             seekSyncFrame = { submitSeek(it, fast = true) },
             seekExactly = { target ->
-                val video = latestState.videoMeta
-                val largeJump = video != null && maxOf(video.width, video.height) >= 1920 &&
-                    scrubPrecision == PrecisionLevel.NORMAL && kotlin.math.abs(target - originMs) >= 1_000
-                val sync = if (largeJump && latestState.videoTracks.count { it.id >= 0 } <= 1) {
-                    keyframes.nearestMs(target)
-                } else null
-                val playbackTarget = sync?.takeIf { kotlin.math.abs(it - target) <= 3_000 } ?: target
-                submitSeek(playbackTarget, fast = largeJump && sync == null)
+                val anchor = playbackAnchor(target)
+                submitSeek(anchor ?: target, fast = isLargeJump(target))
             }
         )
     }

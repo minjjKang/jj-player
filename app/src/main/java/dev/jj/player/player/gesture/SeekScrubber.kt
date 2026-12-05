@@ -16,7 +16,8 @@ class SeekScrubber(
     private val showIndependentPreview: (positionMs: Long, snapped: Boolean) -> Boolean = { _, _ -> false },
     private val onPreviewSettled: (Long) -> Unit = {},
     private val seekSyncFrame: ((Long) -> Unit)? = null,
-    private val nearestKeyframeMs: (Long) -> Long? = { null }
+    private val nearestKeyframeMs: (Long) -> Long? = { null },
+    private val playbackAnchorMs: (Long) -> Long? = { null }
 ) {
     private var useSyncFrames = false
     private var submittedExact = false
@@ -109,7 +110,13 @@ class SeekScrubber(
 
     private fun preparePlayback(targetMs: Long, snapped: Boolean) {
         val now = nowMs()
-        if (prepareFirstTarget && submittedMs == null) {
+        val anchor = if (snapped) null else playbackAnchorMs(targetMs)
+        if (anchor != null && anchor != submittedMs &&
+            (submittedMs == null || now - submittedAtMs >= intervalMs || decoderReadyCount() != submittedGeneration)
+        ) {
+            // Preroll the likely release frame while the independent decoder follows the finger.
+            submit(anchor, exact = true)
+        } else if (prepareFirstTarget && submittedMs == null) {
             submit(targetMs, exact = true)
         } else if (snapped && isLocalMedia && targetMs != submittedMs && (submittedMs == null || now - submittedAtMs >= 100L ||
                 (submittedGeneration != null && decoderReadyCount() != submittedGeneration))) {

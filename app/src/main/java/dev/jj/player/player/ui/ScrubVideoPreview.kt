@@ -25,6 +25,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.jj.player.media.CachedVideoDataSource
+import dev.jj.player.media.HttpPageCache
 import dev.jj.player.media.UriResolver
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
@@ -40,7 +42,8 @@ internal class ScrubVideoPreview(
     context: Context,
     private val uri: Uri,
     private val userAgent: String?,
-    private val keyframes: ScrubKeyframes
+    private val keyframes: ScrubKeyframes,
+    private val cache: HttpPageCache? = null
 ) :
     FrameLayout(context) {
     private var rendered = false
@@ -65,6 +68,7 @@ internal class ScrubVideoPreview(
     private var lastStepMs = 0L
     private var requestedMs: Long? = null
     private var toleranceUs = 0L
+    private var advancing = false
 
     var aspectMode = AspectMode.FIT
         set(value) {
@@ -129,9 +133,28 @@ internal class ScrubVideoPreview(
         val decoder = player ?: return open(positionMs, precise)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val predictedMs = (positionMs + leadMs).coerceIn(0, duration)
+        val speed = if (elapsedMs > 0) stepMs.toFloat() / elapsedMs else 0f
+        if (continuing && speed >= 2f && output != null) {
+            val sync = keyframes.nearestMs(predictedMs)
+            if (sync != null) {
+                // Between sync samples a running decoder can display the following real frames
+                // without starting a new long-GOP seek for every pointer event.
+                if (!advancing) {
+                    advancing = true
+                    decoder.setScrubbingModeEnabled(false)
+                    decoder.setPlaybackSpeed(speed.coerceIn(2f, 4f))
+                    decoder.play()
+                }
+                if (sync > output.positionMs + 250 || output.positionMs > predictedMs + 1_000) {
+                    seek(decoder, sync, 1_000L)
+                }
+                return true
+            }
+        }
+        stopAdvancing()
         // Small forward steps can reuse the running decoder instead of repeating a sync picture.
         val incremental = continuing && stepMs > 0 && output != null &&
-            predictedMs - output.positionMs in 1..750
+            predictedMs - output.positionMs in 1..1_500
         val syncMs = when {
             precise || incremental -> null
             snapped -> positionMs
@@ -158,6 +181,17 @@ internal class ScrubVideoPreview(
         decoder.seekTo(positionMs)
     }
 
+    private fun stopAdvancing() {
+        if (!advancing) return
+        advancing = false
+        player?.let {
+            it.pause()
+            it.setPlaybackSpeed(1f)
+            it.setScrubbingModeEnabled(true)
+        }
+        requestedMs = null
+    }
+
     private fun open(positionMs: Long, precise: Boolean = false): Boolean {
         try {
             val output = TextureView(context)
@@ -168,9 +202,11 @@ internal class ScrubVideoPreview(
                 .setTargetBufferBytes(2 * 1024 * 1024)
                 .build()
             val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            val upstream = if (network && !hlsPlaylist) {
-                DataSource.Factory { PreviewHttpDataSource(http.createDataSource()) }
-            } else http
+            val upstream = when {
+                cache != null -> DataSource.Factory { CachedVideoDataSource(cache) }
+                network && !hlsPlaylist -> DataSource.Factory { PreviewHttpDataSource(http.createDataSource()) }
+                else -> http
+            }
             val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream), keyframes)
             val decoder = ExoPlayer.Builder(context).setMediaSourceFactory(sources).setLoadControl(load).build()
             player = decoder
@@ -233,6 +269,7 @@ internal class ScrubVideoPreview(
     }
 
     fun finishWhenReady(ready: () -> Boolean) {
+        stopAdvancing()
         cancelHandoff()
         val hasPreview = dragging && player != null
         dragging = false
@@ -267,6 +304,7 @@ internal class ScrubVideoPreview(
         removeCallbacks(idleRelease)
         cancelHandoff()
         dragging = false
+        advancing = false
         alpha = 0f
         val decoder = player
         player = null

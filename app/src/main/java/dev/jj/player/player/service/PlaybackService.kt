@@ -23,7 +23,6 @@ import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import dev.jj.player.BuildConfig
-import dev.jj.player.data.SettingsRepository
 import dev.jj.player.player.engine.ExoPlayerEngine
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
@@ -36,27 +35,32 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import java.io.File
 
 class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     inner class LocalBinder : Binder() {
-        fun getEngine(): PlayerEngine = engine
+        fun getEngine(): PlayerEngine? = engine
 
         fun engineForNextMedia(config: VlcEngineConfig, supportsExperiment: Boolean): PlayerEngine {
             val useExo = BuildConfig.EXOPLAYER_EXPERIMENT && supportsExperiment
-            if (config != currentConfig || (engine is ExoPlayerEngine) != useExo) {
-                recreateEngine(config, useExo)
+            val existing = engine
+            if (existing != null && config == currentConfig && (existing is ExoPlayerEngine) == useExo) {
+                return existing
             }
-            return engine
+            observerJob?.cancel()
+            existing?.release()
+            currentConfig = config
+            val next = createEngine(config, useExo)
+            engine = next
+            attachPlaybackObserver(next)
+            return next
         }
     }
 
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private lateinit var engine: PlayerEngine
+    private var engine: PlayerEngine? = null
     private lateinit var currentConfig: VlcEngineConfig
     private var observerJob: Job? = null
 
@@ -80,32 +84,27 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                engine.pause()
+                engine?.pause()
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        val keystorePath = File(getDir("keystore", Context.MODE_PRIVATE), "file").absolutePath
-        val initialSettings = runBlocking { SettingsRepository.getInstance(this@PlaybackService).current() }
-        currentConfig = initialSettings.toVlcEngineConfig(keystorePath, filesDir)
-        engine = createEngine(currentConfig, BuildConfig.EXOPLAYER_EXPERIMENT)
-
         notificationManager = getSystemService(NotificationManager::class.java)
         ensureNotificationChannel()
 
         mediaSession = MediaSession(this, "JJPlayerSession").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = engine.play()
-                override fun onPause() = engine.pause()
+                override fun onPlay() { engine?.play() }
+                override fun onPause() { engine?.pause() }
                 override fun onStop() {
-                    engine.stop()
+                    engine?.stop()
                     stopForegroundNotification()
                 }
-                override fun onSeekTo(pos: Long) = engine.seekTo(pos, fast = false)
-                override fun onFastForward() = engine.seekBy(10_000L)
-                override fun onRewind() = engine.seekBy(-10_000L)
+                override fun onSeekTo(pos: Long) { engine?.seekTo(pos, fast = false) }
+                override fun onFastForward() { engine?.seekBy(10_000L) }
+                override fun onRewind() { engine?.seekBy(-10_000L) }
             })
             isActive = true
         }
@@ -129,22 +128,12 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         noisyReceiverRegistered = true
-
-        attachPlaybackObserver()
     }
 
     private fun createEngine(config: VlcEngineConfig, useExo: Boolean): PlayerEngine =
         if (useExo) ExoPlayerEngine(this, config) else VlcPlayerEngine(this, config)
 
-    private fun recreateEngine(newConfig: VlcEngineConfig, useExo: Boolean) {
-        observerJob?.cancel()
-        engine.release()
-        currentConfig = newConfig
-        engine = createEngine(newConfig, useExo)
-        attachPlaybackObserver()
-    }
-
-    private fun attachPlaybackObserver() {
+    private fun attachPlaybackObserver(engine: PlayerEngine) {
         observerJob = serviceScope.launch {
             var prevPlaying = false
             engine.state.collect { state ->
@@ -307,11 +296,11 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> engine.togglePlayPause()
-            ACTION_REWIND -> engine.seekBy(-10_000L)
-            ACTION_FORWARD -> engine.seekBy(10_000L)
+            ACTION_PLAY_PAUSE -> engine?.togglePlayPause()
+            ACTION_REWIND -> engine?.seekBy(-10_000L)
+            ACTION_FORWARD -> engine?.seekBy(10_000L)
             ACTION_STOP -> {
-                engine.stop()
+                engine?.stop()
                 stopForegroundNotification()
             }
         }
@@ -327,7 +316,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         abandonFocus()
         stopForegroundNotification()
         mediaSession.release()
-        engine.release()
+        engine?.release()
         super.onDestroy()
     }
 
@@ -348,19 +337,19 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 pausedByAudioFocus = false
                 hasAudioFocus = false
-                engine.pause()
+                engine?.pause()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (engine.state.value.isPlaying) {
+                if (engine?.state?.value?.isPlaying == true) {
                     pausedByAudioFocus = true
-                    engine.pause()
+                    engine?.pause()
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
                 if (pausedByAudioFocus) {
                     pausedByAudioFocus = false
-                    engine.play()
+                    engine?.play()
                 }
             }
         }

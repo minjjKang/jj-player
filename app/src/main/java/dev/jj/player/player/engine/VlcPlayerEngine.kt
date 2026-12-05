@@ -11,6 +11,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import dev.jj.player.R
+import dev.jj.player.media.PlaybackRangeServer
 import dev.jj.player.media.UriResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +48,12 @@ class VlcPlayerEngine(
     private var attachedToViews = false
     @Volatile
     private var released = false
+    internal var rangeServer: PlaybackRangeServer? = null
+        set(value) {
+            if (field !== value) field?.close()
+            field = value
+        }
+
     private var currentPfd: ParcelFileDescriptor? = null
 
     private var pendingSeekMs = 0L
@@ -348,7 +355,9 @@ class VlcPlayerEngine(
             )
         }
 
-        val media = createMedia(uri) ?: run {
+        if (recoveringNetwork) rangeServer = null
+        val playbackUri = rangeServer?.let { Uri.parse(it.playbackUrl) } ?: uri
+        val media = createMedia(playbackUri) ?: run {
             if (recoveringNetwork) {
                 inputTerminated = true
                 reconnectAfterReadFailure()
@@ -367,7 +376,7 @@ class VlcPlayerEngine(
                     uri.lastPathSegment?.substringAfterLast('.')?.lowercase() in PROGRESSIVE_EXTENSIONS))
             ) {
                 // Use a short preroll for file playback. Recovery uses the full configured cache.
-                media.addOption(":network-caching=250")
+                media.addOption(if (rangeServer != null) ":network-caching=50" else ":network-caching=250")
             }
         }
         // Limit dav1d's decode queue and leave CPU time for audio and output during preroll.
@@ -377,7 +386,7 @@ class VlcPlayerEngine(
         ) {
             media.addOption(":dav1d-thread-frames=$LOCAL_DAV1D_THREADS")
         }
-        if (initialPositionMs > 0L && (isLocalMedia() || (recoveringNetwork && isHttpMedia()))) {
+        if (initialPositionMs > 0L && (isLocalMedia() || rangeServer != null || (recoveringNetwork && isHttpMedia()))) {
             // Let VLC queue the seek during input initialization, before the Playing event.
             media.addOption(":start-time=${initialPositionMs / 1_000.0}")
             media.addOption(":no-input-fast-seek")
@@ -497,7 +506,7 @@ class VlcPlayerEngine(
     }
 
     override fun seekTo(positionMs: Long, fast: Boolean) {
-        if (!released && !inputTerminated && isLoopbackHttpMedia()) {
+        if (!released && !inputTerminated && rangeServer == null && isLoopbackHttpMedia()) {
             loopbackSeekScheduler.request(clampSeekPosition(positionMs), fast)
         } else {
             performSeek(positionMs, fast)
@@ -737,6 +746,7 @@ class VlcPlayerEngine(
     override fun release() {
         if (released) return
         released = true
+        rangeServer = null
         cancelPendingReopen()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { mediaPlayer.setEventListener(null) }
@@ -979,7 +989,7 @@ class VlcPlayerEngine(
                 stopDiagnostics(clearModules = true)
                 _state.update { it.copy(isPlaying = false, isSeekable = false) }
                 val current = _state.value
-                if ((recoveringNetworkInput && !hasPlayedCurrentInput) ||
+                if (rangeServer != null || (recoveringNetworkInput && !hasPlayedCurrentInput) ||
                     hasRecentHttpSampleFailure() || shouldReconnectAfterStartupFailure(current)
                 ) {
                     reconnectAfterReadFailure()
@@ -1005,7 +1015,7 @@ class VlcPlayerEngine(
         }
     }
     companion object {
-        private val PROGRESSIVE_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "avi")
+        internal val PROGRESSIVE_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "avi")
         private const val LOCAL_DAV1D_THREADS = 4
     }
 }
