@@ -22,7 +22,6 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
-import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 
 class VlcPlayerEngine(
@@ -44,7 +43,7 @@ class VlcPlayerEngine(
         setEventListener(this@VlcPlayerEngine)
     }
 
-    private var videoLayout: VLCVideoLayout? = null
+    private var videoLayout: PlaybackVideoLayout? = null
     private var attachedToViews = false
     @Volatile
     private var released = false
@@ -113,8 +112,9 @@ class VlcPlayerEngine(
         Dialog.setCallbacks(libVlc, dialogHandler)
     }
 
-    override fun attachVideoLayout(layout: VLCVideoLayout) {
+    override fun attachVideoLayout(layout: PlaybackVideoLayout) {
         if (released) return
+        layout.removePrimary()
         if (videoLayout === layout && attachedToViews) return
         if (attachedToViews) {
             runCatching { mediaPlayer.detachViews() }
@@ -178,7 +178,7 @@ class VlcPlayerEngine(
         }
     }
 
-    override fun onForeground(layout: VLCVideoLayout) {
+    override fun onForeground(layout: PlaybackVideoLayout) {
         if (released) return
         attachVideoLayout(layout)
         if (!backgrounded) return

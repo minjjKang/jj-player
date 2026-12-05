@@ -2,7 +2,6 @@ package dev.jj.player.player.engine
 
 import android.net.Uri
 import kotlinx.coroutines.flow.StateFlow
-import org.videolan.libvlc.util.VLCVideoLayout
 
 interface PlayerEngine {
     val state: StateFlow<PlayerState>
@@ -11,10 +10,10 @@ interface PlayerEngine {
     fun previewGeneration(): Long? = null
     fun currentPositionMs(): Long
 
-    fun attachVideoLayout(layout: VLCVideoLayout)
+    fun attachVideoLayout(layout: PlaybackVideoLayout)
     fun detachVideoLayout()
     fun onBackground(keepAudioPlaying: Boolean)
-    fun onForeground(layout: VLCVideoLayout)
+    fun onForeground(layout: PlaybackVideoLayout)
 
     fun open(
         uri: Uri,

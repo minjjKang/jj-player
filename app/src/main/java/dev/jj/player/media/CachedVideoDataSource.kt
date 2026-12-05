@@ -17,6 +17,7 @@ internal class CachedVideoDataSource(private val cache: HttpPageCache) : BaseDat
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         position = dataSpec.position
+        if (cache.length < 0) cache.page(0)
         if (position > cache.length) throw IOException("Position past end of media")
         remaining = cache.length - position
         if (dataSpec.length != C.LENGTH_UNSET.toLong()) remaining = minOf(remaining, dataSpec.length)

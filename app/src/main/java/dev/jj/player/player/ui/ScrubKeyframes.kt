@@ -51,6 +51,13 @@ internal class ScrubKeyframes(
         return (nearest + 999L) / 1_000L
     }
 
+    fun sampleOffsets(): List<Long> {
+        val current = index ?: return emptyList()
+        val duration = current.map.durationUs
+        if (duration <= 0 || !current.map.isSeekable) return emptyList()
+        return (0 until 32).map { current.map.getSeekPoints((duration - 1) / 31 * it).first.position }.distinct()
+    }
+
     override fun createExtractors(): Array<Extractor> = observe(delegate.createExtractors())
 
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =

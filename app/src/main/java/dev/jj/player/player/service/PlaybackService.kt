@@ -22,12 +22,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import dev.jj.player.BuildConfig
-import dev.jj.player.player.engine.ExoPlayerEngine
+import dev.jj.player.player.engine.PlaybackEngines
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
-import dev.jj.player.player.engine.VlcEngineConfig
-import dev.jj.player.player.engine.VlcPlayerEngine
 import dev.jj.player.player.ui.PlayerActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,30 +35,12 @@ import kotlinx.coroutines.launch
 
 class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
-    inner class LocalBinder : Binder() {
-        fun getEngine(): PlayerEngine? = engine
-
-        fun engineForNextMedia(config: VlcEngineConfig, supportsExperiment: Boolean): PlayerEngine {
-            val useExo = BuildConfig.EXOPLAYER_EXPERIMENT && supportsExperiment
-            val existing = engine
-            if (existing != null && config == currentConfig && (existing is ExoPlayerEngine) == useExo) {
-                return existing
-            }
-            observerJob?.cancel()
-            existing?.release()
-            currentConfig = config
-            val next = createEngine(config, useExo)
-            engine = next
-            attachPlaybackObserver(next)
-            return next
-        }
-    }
+    inner class LocalBinder : Binder()
 
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var engine: PlayerEngine? = null
-    private lateinit var currentConfig: VlcEngineConfig
+    private val engine get() = PlaybackEngines.engine.value
     private var observerJob: Job? = null
 
     private lateinit var audioManager: AudioManager
@@ -128,10 +107,13 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         noisyReceiverRegistered = true
+        serviceScope.launch {
+            PlaybackEngines.engine.collect { next ->
+                observerJob?.cancel()
+                if (next != null) attachPlaybackObserver(next)
+            }
+        }
     }
-
-    private fun createEngine(config: VlcEngineConfig, useExo: Boolean): PlayerEngine =
-        if (useExo) ExoPlayerEngine(this, config) else VlcPlayerEngine(this, config)
 
     private fun attachPlaybackObserver(engine: PlayerEngine) {
         observerJob = serviceScope.launch {
@@ -316,7 +298,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         abandonFocus()
         stopForegroundNotification()
         mediaSession.release()
-        engine?.release()
+        PlaybackEngines.release()
         super.onDestroy()
     }
 

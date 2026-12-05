@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -14,10 +15,24 @@ import kotlinx.serialization.json.Json
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "jj_player_settings")
 
-class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+class SettingsRepository private constructor(
+    store: () -> DataStore<Preferences>,
+    private val snapshot: android.content.SharedPreferences?,
+    private val hasSavedSettings: () -> Boolean
+) {
+    constructor(dataStore: DataStore<Preferences>) : this({ dataStore }, null, { true })
 
-    val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
+    private val dataStore by lazy(store)
+
+    val settings: Flow<AppSettings> get() = dataStore.data.map { prefs ->
+        cache(prefs)
         decode(prefs[SETTINGS_JSON_KEY])
+    }
+
+    suspend fun startupSettings(): AppSettings {
+        snapshot?.getString("settings", null)?.let { return decode(it) }
+        // A pre-snapshot installation may already have settings that affect decoder selection.
+        return if (hasSavedSettings()) current() else AppSettings()
     }
 
     suspend fun current(): AppSettings = settings.first()
@@ -26,13 +41,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { prefs ->
             val updated = transform(decode(prefs[SETTINGS_JSON_KEY])).sanitized()
             prefs[SETTINGS_JSON_KEY] = json.encodeToString(updated)
-        }
+        }.also(::cache)
     }
 
     suspend fun resetToDefaults() {
         dataStore.edit { prefs ->
             prefs[SETTINGS_JSON_KEY] = json.encodeToString(AppSettings())
-        }
+        }.also(::cache)
     }
 
     suspend fun exportJson(): String {
@@ -44,9 +59,14 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             val parsed = json.decodeFromString<AppSettings>(rawJson).sanitized()
             dataStore.edit { prefs ->
                 prefs[SETTINGS_JSON_KEY] = json.encodeToString(parsed)
-            }
+            }.also(::cache)
             parsed
         }
+    }
+
+    private fun cache(prefs: Preferences) {
+        val raw = prefs[SETTINGS_JSON_KEY] ?: "{}"
+        if (snapshot?.getString("settings", null) != raw) snapshot?.edit()?.putString("settings", raw)?.apply()
     }
 
     private fun decode(raw: String?): AppSettings {
@@ -74,8 +94,12 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
         fun getInstance(context: Context): SettingsRepository {
             return instance ?: synchronized(this) {
-                instance ?: SettingsRepository(context.applicationContext.settingsDataStore)
-                    .also { instance = it }
+                val app = context.applicationContext
+                instance ?: SettingsRepository(
+                    { app.settingsDataStore },
+                    app.getSharedPreferences("playback_snapshot", Context.MODE_PRIVATE),
+                    { app.preferencesDataStoreFile("jj_player_settings").exists() }
+                ).also { instance = it }
             }
         }
     }

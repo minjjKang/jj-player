@@ -1,12 +1,14 @@
 package dev.jj.player.player.engine
 
 import android.content.Context
+import android.media.MediaCodecInfo.CodecCapabilities
+import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -19,23 +21,81 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
-import dev.jj.player.R
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.jj.player.media.CachedVideoDataSource
+import dev.jj.player.media.HttpPageCache
+import dev.jj.player.player.ui.ScrubKeyframes
+import java.net.URL
+import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import org.videolan.libvlc.util.VLCVideoLayout
 import kotlin.math.roundToInt
 
-/** Primary playback for the local-file comparison in the isolated debug app. */
 @OptIn(UnstableApi::class)
-internal class ExoPlayerEngine(private val context: Context, config: VlcEngineConfig) : PlayerEngine {
-    private val player = ExoPlayer.Builder(context).build()
+internal class ExoPlayerEngine(private val context: Context, private val config: VlcEngineConfig) : PlayerEngine {
+    private val renderers = object : DefaultRenderersFactory(context) {
+        override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
+            val factory = super.getCodecAdapterFactory()
+            return MediaCodecAdapter.Factory { config ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && config.surface != null &&
+                    config.codecInfo.capabilities?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) == true
+                ) config.mediaFormat.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                factory.createAdapter(config)
+            }
+        }
+
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enablePlaybackParams: Boolean): AudioSink =
+            DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enablePlaybackParams)
+                .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setTargetPcmBufferDurationUs(50_000)
+                    .build())
+                .build()
+    }
+    private val player = ExoPlayer.Builder(context, renderers)
+        .setLoadControl(DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_000, 25_000, 16, 32)
+            .setTargetBufferBytes(12 * 1024 * 1024)
+            .setBackBuffer(60_000, true)
+            .build())
+        .build()
     private val mutableState = MutableStateFlow(PlayerState())
     override val state = mutableState.asStateFlow()
     override val activeDialog = MutableStateFlow<ActiveVlcDialog?>(null).asStateFlow()
     private val handler = Handler(Looper.getMainLooper())
-    private var view: PlayerView? = null
+    private var host: PlaybackVideoLayout? = null
+    private var output: PlaybackVideoLayout.PrimarySurface? = null
+    private var cache: HttpPageCache? = null
+    private lateinit var keyframes: ScrubKeyframes
+    val firstFrame = MutableStateFlow(false)
+    private var prefetched = false
+    private var fallback: ((DecoderMode, (PlayerEngine) -> Unit) -> Unit)? = null
+    private var anchorMs: Long? = null
+    private var lastTarget: Long? = null
+    private var lastInputMs = 0L
+    private var lastStep = 0L
+    private var submittedGeneration: Long? = null
+    private var submittedAtMs = 0L
+    private var dragging = false
+    private var volumePercent = 100
     private var resumeOnForeground = false
     private var resumeAfterScrub = false
     private var decoderName: String? = null
@@ -67,11 +127,30 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         })
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                mutableState.update { it.copy(errorMessage = error.message ?: error.errorCodeName) }
+                Log.w("JJExoPlayback", "Switching decoder after ${error.errorCodeName}", error)
+                requestFallback()
+            }
+            override fun onCues(cueGroup: CueGroup) {
+                output?.showCues(cueGroup.cues)
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) = updateVideoSize(videoSize)
+            override fun onRenderedFirstFrame() {
+                firstFrame.value = true
+                if (!prefetched && cache != null) {
+                    val offsets = keyframes.sampleOffsets()
+                    if (offsets.isNotEmpty()) {
+                        prefetched = true
+                        cache?.prefetch(offsets)
+                    }
+                }
             }
             override fun onEvents(player: Player, events: Player.Events) = publish()
             override fun onTracksChanged(tracks: Tracks) {
                 if (tracks.groups.isEmpty()) return
+                if (listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO).any { tracks.containsType(it) && !tracks.isTypeSupported(it) }) {
+                    requestFallback()
+                    return
+                }
                 preferredAudio?.let { selectAudioTrack(it) }
                 preferredText?.let { selectSubtitleTrack(it) }
                 preferredAudio = null
@@ -120,7 +199,7 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         preferredSubtitleTrackId: Int?, spuDelayUs: Long, audioDelayUs: Long, externalSubtitleUri: Uri?,
         httpUserAgent: String?, httpReferer: String?
     ) {
-        stop()
+        if (state.value.uri != null) stop()
         preferredAudio = preferredAudioTrackId
         preferredText = preferredSubtitleTrackId
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverrides()
@@ -129,7 +208,44 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         mutableState.value = PlayerState(uri = uri, title = title, aspectMode = aspectMode, playbackRate = playbackRate,
             requestedDecoderMode = decoderMode, subtitlesExplicitlyDisabled = preferredSubtitleTrackId == -1)
         applyAspect()
-        player.setMediaItem(MediaItem.fromUri(uri), startPositionMs.coerceAtLeast(0))
+        val agent = httpUserAgent ?: config.userAgent.ifBlank { null }
+        val http = DefaultHttpDataSource.Factory().setUserAgent(agent)
+        if (httpReferer != null) http.setDefaultRequestProperties(mapOf("Referer" to httpReferer))
+        val extension = uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
+        val pages = if (uri.scheme in setOf("http", "https") && uri.userInfo == null &&
+            extension in setOf("mp4", "m4v", "mov", "mkv", "webm")
+        ) HttpPageCache(URL(uri.toString()), agent, httpReferer) else null
+        cache = pages
+        val source = if (pages == null) DefaultDataSource.Factory(context, http)
+            else DataSource.Factory { CachedVideoDataSource(pages) }
+        keyframes = if (extension in setOf("mp4", "m4v", "mov")) {
+            ScrubKeyframes(ExtractorsFactory {
+                val subtitles = DefaultSubtitleParserFactory()
+                arrayOf(Mp4Extractor(subtitles), FragmentedMp4Extractor(subtitles))
+            })
+        } else ScrubKeyframes()
+        val item = MediaItem.fromUri(uri)
+        val media = if (extension in setOf("mp4", "m4v", "mov", "mkv", "webm")) {
+            ProgressiveMediaSource.Factory(source, keyframes)
+                .setContinueLoadingCheckIntervalBytes(64 * 1024)
+                .createMediaSource(item)
+        } else DefaultMediaSourceFactory(source, keyframes).createMediaSource(item)
+        fallback = { mode, apply ->
+            val position = currentPositionMs()
+            val current = state.value
+            val resume = if (dragging) resumeAfterScrub else player.playWhenReady
+            val layout = host
+            val volume = volumePercent
+            val vlc = PlaybackEngines.acquire(context, config, false)
+            layout?.let(vlc::attachVideoLayout)
+            vlc.open(uri, title, position, mode, current.aspectMode, current.playbackRate,
+                preferredSubtitleTrackId = if (current.subtitlesExplicitlyDisabled) -1 else null,
+                httpUserAgent = httpUserAgent, httpReferer = httpReferer)
+            vlc.setSoftwareVolume(volume)
+            apply(vlc)
+            if (!resume) vlc.pause()
+        }
+        player.setMediaSource(media, startPositionMs.coerceAtLeast(0))
         player.setPlaybackSpeed(playbackRate)
         player.setSeekParameters(SeekParameters.EXACT)
         player.prepare()
@@ -137,33 +253,37 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         handler.post(tick)
     }
 
-    override fun attachVideoLayout(layout: VLCVideoLayout) {
-        if (view?.parent === layout) return
+    override fun attachVideoLayout(layout: PlaybackVideoLayout) {
+        if (host === layout) return
         detachVideoLayout()
-        view = PlayerView(layout.context).apply {
-            useController = false
-            isFocusable = false
-            this.player = this@ExoPlayerEngine.player
-            layout.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        }
+        host = layout
+        val surface = layout.preparePrimary()
+        output = surface
+        player.setVideoSurfaceView(surface.video)
+        surface.showCues(player.currentCues.cues)
+        updateVideoSize(player.videoSize)
         applyAspect()
     }
 
+    private fun updateVideoSize(size: VideoSize) {
+        output?.frame?.setAspectRatio(if (size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else 0f)
+    }
+
     override fun detachVideoLayout() {
-        view?.let {
-            it.player = null
-            (it.parent as? ViewGroup)?.removeView(it)
-        }
-        view = null
+        output?.let { player.clearVideoSurfaceView(it.video) }
+        host?.removePrimary()
+        output = null
+        host = null
     }
 
     override fun onBackground(keepAudioPlaying: Boolean) {
         resumeOnForeground = !keepAudioPlaying && (player.playWhenReady || resumeAfterScrub)
+        endScrub()
         if (keepAudioPlaying) resumeAfterSeekPreview() else pause()
         detachVideoLayout()
     }
 
-    override fun onForeground(layout: VLCVideoLayout) {
+    override fun onForeground(layout: PlaybackVideoLayout) {
         attachVideoLayout(layout)
         if (resumeOnForeground) play()
         resumeOnForeground = false
@@ -194,6 +314,55 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         player.setSeekParameters(if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
+    fun beginScrub() {
+        endScrub()
+        resumeAfterScrub = player.playWhenReady
+    }
+
+    fun scrubTo(target: Long, precise: Boolean, snap: Boolean, commit: Boolean = false): Long {
+        val previous = lastTarget
+        val now = SystemClock.elapsedRealtime()
+        val interval = now - lastInputMs
+        val step = target - (previous ?: target)
+        if (!commit && step != 0L && !dragging) {
+            dragging = true
+            player.volume = 0f
+            player.setPlaybackSpeed(if (interval > 0) (abs(step).toFloat() / interval).coerceIn(2f, 4f) else 2f)
+            player.play()
+        }
+        val continuing = !precise && !snap && !commit && interval in 4..80 &&
+            ((step > 0 && lastStep > 0) || (step < 0 && lastStep < 0))
+        val lead = if (continuing) (step * 32 / interval).coerceIn(-2_000, 2_000) else 0L
+        val predicted = (target + lead).coerceIn(0, state.value.durationMs)
+        val nearest = keyframes.nearestMs(predicted)
+        val sync = nearest?.takeIf { snap || (!precise && abs(it - predicted) <= 3_000) }
+        val next = sync ?: target
+        val ready = !dragging || commit || decoderReadyCount() != submittedGeneration || now - submittedAtMs >= 160
+        if (ready && (next != anchorMs || (commit && abs(currentPositionMs() - next) > 3_000))) {
+            seekTo(next, fast = !precise && (sync != null || nearest == null))
+            anchorMs = next
+            submittedAtMs = now
+            submittedGeneration = decoderReadyCount()
+        }
+        lastTarget = target
+        lastInputMs = now
+        lastStep = step
+        return if (snap) next else target
+    }
+
+    fun endScrub() {
+        if (dragging) {
+            player.setPlaybackSpeed(state.value.playbackRate)
+            player.volume = volumePercent / 100f
+            if (!resumeAfterScrub) player.pause()
+        }
+        dragging = false
+        anchorMs = null
+        lastTarget = null
+        lastStep = 0L
+        resumeAfterScrub = false
+    }
+
     override fun seekBy(deltaMs: Long) = seekTo(currentPositionMs() + deltaMs)
     override fun stepNextFrameApprox() {
         pause()
@@ -204,7 +373,7 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         applyAspect()
     }
     private fun applyAspect() {
-        view?.resizeMode = when (state.value.aspectMode) {
+        output?.frame?.resizeMode = when (state.value.aspectMode) {
             AspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             AspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             AspectMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -216,10 +385,14 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
     }
     override fun isLocalMedia() = state.value.uri?.scheme in setOf("file", "content")
     override fun setSoftwareVolume(percent: Int) {
-        player.volume = percent.coerceIn(0, 100) / 100f
-        if (percent > 100) unsupported()
+        if (percent > 100) {
+            requestFallback { it.setSoftwareVolume(percent) }
+        } else {
+            volumePercent = percent.coerceAtLeast(0)
+            if (!dragging) player.volume = volumePercent / 100f
+        }
     }
-    override fun getSoftwareVolume() = (player.volume * 100).roundToInt()
+    override fun getSoftwareVolume() = volumePercent
 
     private fun tracks(type: Int) = player.currentTracks.groups.filter { it.type == type }
         .flatMap { group -> (0 until group.length).map { index -> group to index } }
@@ -243,13 +416,19 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
         select(C.TRACK_TYPE_TEXT, trackId)
         mutableState.update { it.copy(subtitlesExplicitlyDisabled = trackId < 0) }
     }
-    private fun unsupported() {
-        mutableState.update { it.copy(fallbackNotice = context.getString(R.string.exo_experiment_limitation)) }
+    private fun requestFallback(mode: DecoderMode = DecoderMode.AUTO, apply: (PlayerEngine) -> Unit = {}) {
+        val transfer = fallback ?: return
+        // Leave the Media3 callback before releasing its player.
+        handler.post {
+            if (fallback === transfer && PlaybackEngines.engine.value === this) transfer(mode, apply)
+        }
     }
-    override fun setDecoderMode(mode: DecoderMode) { if (mode != DecoderMode.AUTO) unsupported() }
-    override fun setSubtitleDelayUs(delayUs: Long) { if (delayUs != 0L) unsupported() }
-    override fun setAudioDelayUs(delayUs: Long) { if (delayUs != 0L) unsupported() }
-    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) = unsupported()
+    override fun setDecoderMode(mode: DecoderMode) { if (mode != DecoderMode.AUTO) requestFallback(mode) }
+    override fun setSubtitleDelayUs(delayUs: Long) { if (delayUs != 0L) requestFallback { it.setSubtitleDelayUs(delayUs) } }
+    override fun setAudioDelayUs(delayUs: Long) { if (delayUs != 0L) requestFallback { it.setAudioDelayUs(delayUs) } }
+    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) =
+        requestFallback { it.addExternalSubtitle(uri, select, sourceUri) }
+
     override fun clearError() { mutableState.update { it.copy(errorMessage = null) } }
     override fun clearFallbackNotice() { mutableState.update { it.copy(fallbackNotice = null) } }
     override fun retryCurrent() {
@@ -262,6 +441,12 @@ internal class ExoPlayerEngine(private val context: Context, config: VlcEngineCo
     override fun dismissVlcDialog() = Unit
 
     override fun stop() {
+        fallback = null
+        endScrub()
+        cache?.close()
+        cache = null
+        firstFrame.value = false
+        prefetched = false
         handler.removeCallbacks(tick)
         mutableState.value = PlayerState()
         resumeOnForeground = false
