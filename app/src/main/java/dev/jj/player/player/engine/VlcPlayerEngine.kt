@@ -114,7 +114,6 @@ class VlcPlayerEngine(
 
     override fun attachVideoLayout(layout: PlaybackVideoLayout) {
         if (released) return
-        layout.removePrimary()
         if (videoLayout === layout && attachedToViews) return
         if (attachedToViews) {
             runCatching { mediaPlayer.detachViews() }
@@ -122,7 +121,7 @@ class VlcPlayerEngine(
         }
         videoLayout = layout
         runCatching {
-            mediaPlayer.attachViews(layout, null, true, false)
+            mediaPlayer.attachViews(layout.prepareVlc(), null, true, false)
             attachedToViews = true
             applyScaleType(_state.value.aspectMode)
             if (mediaPlayer.hasMedia()) {
@@ -407,7 +406,7 @@ class VlcPlayerEngine(
         val layout = videoLayout
         if (layout != null && !attachedToViews) {
             runCatching {
-                mediaPlayer.attachViews(layout, null, true, false)
+                mediaPlayer.attachViews(layout.prepareVlc(), null, true, false)
                 attachedToViews = true
             }
         }

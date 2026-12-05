@@ -1,6 +1,7 @@
 package dev.jj.player.player.engine
 
 import android.content.Context
+import android.media.AudioTrack
 import android.media.MediaCodecInfo.CodecCapabilities
 import android.media.MediaFormat
 import android.net.Uri
@@ -33,6 +34,7 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -49,14 +51,18 @@ import kotlinx.coroutines.flow.update
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
-internal class ExoPlayerEngine(private val context: Context, private val config: VlcEngineConfig) : PlayerEngine {
+internal class ExoPlayerEngine(
+    private val context: Context,
+    private val config: VlcEngineConfig,
+    val cachedProgressive: Boolean
+) : PlayerEngine {
     companion object {
         fun createPageCache(uri: Uri, agent: String?, referer: String?): HttpPageCache? {
             val extension = uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
             if (uri.scheme !in setOf("http", "https") || uri.userInfo != null ||
                 extension !in setOf("mp4", "m4v", "mov", "mkv", "webm")
             ) return null
-            return HttpPageCache(URL(uri.toString()), agent, referer)
+            return HttpPageCache(URL(uri.toString()), agent, referer, progressiveReadAhead = true)
         }
     }
 
@@ -64,9 +70,30 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val factory = super.getCodecAdapterFactory()
             return MediaCodecAdapter.Factory { config ->
+                val format = config.mediaFormat
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && config.surface != null &&
                     config.codecInfo.capabilities?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) == true
-                ) config.mediaFormat.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                ) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && config.surface != null &&
+                    config.codecInfo.hardwareAccelerated && !format.containsKey(MediaFormat.KEY_OPERATING_RATE)
+                ) {
+                    val width = config.format.width
+                    val height = config.format.height
+                    val caps = config.codecInfo.capabilities?.videoCapabilities
+                    if (width > 0 && height > 0 && caps?.isSizeSupported(width, height) == true) {
+                        val rate = caps.getSupportedFrameRatesFor(width, height).upper.coerceAtMost(120.0)
+                        if (rate > config.format.frameRate.coerceAtLeast(0f)) {
+                            format.setFloat(MediaFormat.KEY_OPERATING_RATE, rate.toFloat())
+                            try {
+                                return@Factory factory.createAdapter(config)
+                            } catch (_: IllegalArgumentException) {
+                                format.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                            } catch (_: android.media.MediaCodec.CodecException) {
+                                format.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                            }
+                        }
+                    }
+                }
                 factory.createAdapter(config)
             }
         }
@@ -75,17 +102,20 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioOutputPlaybackParameters(enablePlaybackParams)
-                .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setTargetPcmBufferDurationUs(50_000)
+                .setAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
+                    .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
+                        .setTargetPcmBufferDurationUs(50_000)
+                        .build())
                     .build())
                 .build()
     }
+    private val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(1_000, if (cachedProgressive) 4_000 else 25_000, 16, 32)
+        .setTargetBufferBytes((if (cachedProgressive) 6 else 12) * 1024 * 1024)
+        .setBackBuffer(60_000, true)
+        .build()
     private val player = ExoPlayer.Builder(context, renderers)
-        .setLoadControl(DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1_000, 25_000, 16, 32)
-            .setTargetBufferBytes(12 * 1024 * 1024)
-            .setBackBuffer(60_000, true)
-            .build())
+        .setLoadControl(loadControl)
         .build()
     private val mutableState = MutableStateFlow(PlayerState())
     override val state = mutableState.asStateFlow()
@@ -161,6 +191,15 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
             override fun onEvents(player: Player, events: Player.Events) = publish()
             override fun onTracksChanged(tracks: Tracks) {
                 if (tracks.groups.isEmpty()) return
+                val video = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                if (video != null) {
+                    val selected = (0 until video.length).firstOrNull(video::isTrackSelected)
+                    val format = selected?.let(video::getTrackFormat)
+                    if (format != null && format.width > 0 && format.height > 0) {
+                        val ratio = format.width * format.pixelWidthHeightRatio / format.height
+                        output?.frame?.setAspectRatio(if (format.rotationDegrees % 180 == 0) ratio else 1f / ratio)
+                    }
+                }
                 if (listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO).any { tracks.containsType(it) && !tracks.isTypeSupported(it) }) {
                     requestFallback()
                     return
@@ -343,13 +382,13 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
         val step = target - (previous ?: target)
         if (!commit && step != 0L && !dragging) {
             dragging = true
+            cache?.scrubbing = true
             player.volume = 0f
-            player.setPlaybackSpeed(if (interval > 0) (abs(step).toFloat() / interval).coerceIn(2f, 6f) else 2f)
             player.play()
         }
         val continuing = !precise && !snap && !commit && interval in 4..80 &&
             ((step > 0 && lastStep > 0) || (step < 0 && lastStep < 0))
-        val lead = if (continuing) (step * 32 / interval).coerceIn(-2_000, 2_000) else 0L
+        val lead = if (continuing) (step * 64 / interval).coerceIn(-3_000, 3_000) else 0L
         val predicted = (target + lead).coerceIn(0, state.value.durationMs)
         val nearest = keyframes.nearestMs(predicted)
         val sync = nearest?.takeIf { snap || (!precise && abs(it - predicted) <= 3_000) }
@@ -369,7 +408,7 @@ internal class ExoPlayerEngine(private val context: Context, private val config:
 
     fun endScrub() {
         if (dragging) {
-            player.setPlaybackSpeed(state.value.playbackRate)
+            cache?.scrubbing = false
             player.volume = volumePercent / 100f
             if (!resumeAfterScrub) player.pause()
         }

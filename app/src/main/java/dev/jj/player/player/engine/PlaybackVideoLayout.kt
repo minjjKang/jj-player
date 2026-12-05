@@ -12,7 +12,7 @@ import androidx.media3.ui.SubtitleView
 import org.videolan.libvlc.util.VLCVideoLayout
 
 @OptIn(UnstableApi::class)
-class PlaybackVideoLayout(context: Context) : VLCVideoLayout(context) {
+class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
     internal class PrimarySurface(context: Context) {
         val frame = AspectRatioFrameLayout(context)
         val video = SurfaceView(context).also(frame::addView)
@@ -27,8 +27,17 @@ class PlaybackVideoLayout(context: Context) : VLCVideoLayout(context) {
     }
 
     private var primary: PrimarySurface? = null
+    private var vlc: VLCVideoLayout? = null
+
+    internal fun prepareVlc(): VLCVideoLayout = vlc ?: VLCVideoLayout(context).also {
+        removePrimary()
+        addView(it)
+        vlc = it
+    }
 
     internal fun preparePrimary(): PrimarySurface = primary ?: PrimarySurface(context).also {
+        vlc?.let(::removeView)
+        vlc = null
         addView(it.frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         primary = it
     }

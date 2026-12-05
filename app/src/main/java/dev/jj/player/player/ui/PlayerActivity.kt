@@ -200,12 +200,36 @@ class PlayerActivity : ComponentActivity() {
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val repository by lazy { MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao()) }
     private lateinit var settingsRepository: SettingsRepository
-    private lateinit var brightnessController: BrightnessController
-    private lateinit var volumeController: VolumeController
 
     private val engineFlow = PlaybackEngines.engine
     private var serviceBound = false
+    private var serviceStartPending = false
+
+    private fun startPlaybackServiceIfPending() {
+        if (!serviceStartPending) return
+        serviceStartPending = false
+        if (isFinishing || serviceBound) return
+        val serviceIntent = Intent(this, PlaybackService::class.java)
+        startService(serviceIntent)
+        serviceBound = bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+    }
     private var attachedLayout: PlaybackVideoLayout? = null
+    private var pendingControls: (() -> ComposeView)? = null
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            pendingControls?.invoke()?.let { overlay ->
+                // The new child needs bounds before this same down event is dispatched.
+                val parent = overlay.parent as View
+                overlay.measure(
+                    View.MeasureSpec.makeMeasureSpec(parent.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(parent.height, View.MeasureSpec.EXACTLY)
+                )
+                overlay.layout(0, 0, parent.width, parent.height)
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
 
     private fun videoLayout() = attachedLayout ?: PlaybackVideoLayout(this).also { attachedLayout = it }
 
@@ -257,30 +281,7 @@ class PlayerActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
-        brightnessController = BrightnessController(this)
-
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-        orientationListener = object : OrientationEventListener(this) {
-            override fun onOrientationChanged(orientation: Int) {
-                if (orientation == ORIENTATION_UNKNOWN) return
-                val sensorOri = classifySensorOrientation(orientation) ?: return
-                val locked = manualOrientationLock ?: return
-                if (sensorOri == locked) {
-                    deviceMatchedManualLock = true
-                } else if (deviceMatchedManualLock) {
-                    manualOrientationLock = null
-                    deviceMatchedManualLock = false
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                }
-            }
-        }
-
-        val audioManager = getSystemService(AudioManager::class.java)
-        volumeController = VolumeController(
-            audioManager = audioManager,
-            setSoftwareVolume = { pct -> engineFlow.value?.setSoftwareVolume(pct) },
-            getSoftwareVolume = { engineFlow.value?.getSoftwareVolume() ?: 100 }
-        )
 
         lifecycleScope.launch {
             while (true) {
@@ -292,7 +293,10 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
-        // Give the decoder the first traversal. Controls also appear promptly for prompts or slow inputs.
+        pendingControls = {
+            pendingControls = null
+            installControls(root, layout)
+        }
         lifecycleScope.launch {
             val initialEngine = engineFlow.value
             if (initialEngine is ExoPlayerEngine) {
@@ -302,12 +306,19 @@ class PlayerActivity : ComponentActivity() {
                         frame || engine !== initialEngine || (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
                     }.first { it }
                 }
+                if (initialEngine.firstFrame.value) delay(250)
             }
-            installControls(root, layout)
+            pendingControls?.invoke()
         }
     }
 
-    private fun installControls(root: FrameLayout, layout: PlaybackVideoLayout) {
+    private fun installControls(root: FrameLayout, layout: PlaybackVideoLayout): ComposeView {
+        val brightnessController = BrightnessController(this)
+        val volumeController = VolumeController(
+            audioManager = getSystemService(AudioManager::class.java),
+            setSoftwareVolume = { pct -> engineFlow.value?.setSoftwareVolume(pct) },
+            getSoftwareVolume = { engineFlow.value?.getSoftwareVolume() ?: 100 }
+        )
         lifecycleScope.launch {
             settingsRepository.settings.collect { loaded ->
                 currentSettings = loaded
@@ -525,6 +536,7 @@ class PlayerActivity : ComponentActivity() {
                 )
             }
         }
+        return overlay
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -537,7 +549,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        orientationListener?.enable()
+        if (manualOrientationLock != null) orientationListener?.enable()
         val engine = engineFlow.value
         val layout = attachedLayout
         if (engine != null && layout != null) {
@@ -555,6 +567,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        startPlaybackServiceIfPending()
         super.onPause()
         if (!isInPictureInPictureMode && !isInMultiWindowMode && !currentSettings.backgroundPlayback) {
             engineFlow.value?.pause()
@@ -727,9 +740,8 @@ class PlayerActivity : ComponentActivity() {
                 val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
                 ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
             } else null
-            val keystore = getDir("keystore", Context.MODE_PRIVATE).resolve("file").absolutePath
             val activeEngine = PlaybackEngines.acquire(
-                applicationContext, settings.toVlcEngineConfig(keystore, filesDir), useExo
+                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo, primedCache != null
             )
             if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = primedCache
             activeEngine.attachVideoLayout(videoLayout())
@@ -781,9 +793,17 @@ class PlayerActivity : ComponentActivity() {
                 httpReferer = request.httpReferer
             )
             if (!serviceBound) {
-                val serviceIntent = Intent(this@PlayerActivity, PlaybackService::class.java)
-                startService(serviceIntent)
-                serviceBound = bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+                serviceStartPending = true
+                if (activeEngine is ExoPlayerEngine) {
+                    lifecycleScope.launch {
+                        kotlinx.coroutines.withTimeoutOrNull(1_000) {
+                            kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state) { frame, state ->
+                                frame || state.isPlaying || state.errorMessage != null
+                            }.first { it }
+                        }
+                        startPlaybackServiceIfPending()
+                    }
+                } else startPlaybackServiceIfPending()
             }
             val late = if (restorePreferencesAfterOpen) withContext(Dispatchers.IO) { repository.getState(request.uri) } else null
             if (currentRequest !== request || isFinishing) return@launch
@@ -1024,11 +1044,28 @@ class PlayerActivity : ComponentActivity() {
 
     private fun toggleOneShotOrientation() {
         if (manualOrientationLock != null) {
+            orientationListener?.disable()
             manualOrientationLock = null
             deviceMatchedManualLock = false
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             showTransientInfo("기기 회전")
         } else {
+            if (orientationListener == null) orientationListener = object : OrientationEventListener(this) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    val sensorOri = classifySensorOrientation(orientation) ?: return
+                    val locked = manualOrientationLock ?: return
+                    if (sensorOri == locked) {
+                        deviceMatchedManualLock = true
+                    } else if (deviceMatchedManualLock) {
+                        manualOrientationLock = null
+                        deviceMatchedManualLock = false
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                        disable()
+                    }
+                }
+            }
+            orientationListener?.enable()
             val currentOri = resources.configuration.orientation
             if (currentOri == Configuration.ORIENTATION_LANDSCAPE) {
                 manualOrientationLock = Configuration.ORIENTATION_PORTRAIT

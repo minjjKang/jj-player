@@ -10,13 +10,22 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 
 /** A single representation, scoped to one media open. Offsets are absolute file offsets. */
-internal class HttpPageCache(private val url: URL, private val userAgent: String?, private val referer: String? = null) : Closeable {
+internal class HttpPageCache(
+    private val url: URL,
+    private val userAgent: String?,
+    private val referer: String? = null,
+    private val progressiveReadAhead: Boolean = false
+) : Closeable {
+    private val anchorPages = if (progressiveReadAhead) 4 else 2
+    private val randomReadPages = if (progressiveReadAhead) 4 else 1
+    private val sequentialReadPages = if (progressiveReadAhead) 8 else 4
+    private val anchorCapacity = 64 * anchorPages
     private val pages = object : LinkedHashMap<Long, ByteArray>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 384
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 512 - anchorCapacity
     }
-    // Protect seek entry points from the sequential playback window (48 MiB + 16 MiB).
+    // Split the same 64 MiB limit between the playback window and seek entry points.
     private val anchors = object : LinkedHashMap<Long, ByteArray>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 128
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > anchorCapacity
     }
     private val loading = mutableMapOf<Long, CompletableFuture<ByteArray>>()
     private val lock = Object()
@@ -28,6 +37,9 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
     private var closed = false
     private var validatorHeader: String? = null
     private var validator: String? = null
+
+    @Volatile
+    var scrubbing = false
 
     @Volatile
     var length = -1L
@@ -42,9 +54,18 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
     fun page(index: Long): ByteArray {
         val task = synchronized(lock) {
             if (closed) throw IOException("Media closed")
+            val newPage = index != lastDemand
             val sequential = index == lastDemand + 1 && index != 0L
             lastDemand = index
-            (anchors[index] ?: pages[index])?.let { return it }
+            val cached = anchors[index] ?: pages[index]
+            if (progressiveReadAhead && !scrubbing && newPage && demandRanges < 2 && (cached != null || index in loading)) {
+                // Start the next range while the reader consumes the tail of this one.
+                // The third reader stays available for a discontinuous seek.
+                val end = minOf(index + anchorPages, (length - 1) / PAGE_SIZE)
+                val missing = (index + 1..end).firstOrNull { it !in pages && it !in anchors && it !in loading }
+                if (missing != null) request(missing, sequential)
+            }
+            if (cached != null) return cached
             demandReads++
             loading[index] ?: request(index, sequential)
         }
@@ -68,8 +89,8 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
         val result = CompletableFuture<ByteArray>()
         loading[first] = result
         var last = first
-        val maxPages = if (sequential) 4 else 1
-        val finalPage = (length - 1) / PAGE_SIZE
+        val maxPages = if (sequential && !scrubbing) sequentialReadPages else randomReadPages
+        val finalPage = if (length < 0) first + maxPages - 1 else (length - 1) / PAGE_SIZE
         while (last < finalPage && last - first + 1 < maxPages &&
             !anchors.containsKey(last + 1) && !pages.containsKey(last + 1) && !loading.containsKey(last + 1)
         ) {
@@ -93,21 +114,22 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
         return result
     }
 
-    /** Workers pin at most two adjacent pages. Demand can join an already reserved range. */
+    /** Demand can join a reserved range as soon as its individual page arrives. */
     fun prefetch(offsets: List<Long>) = synchronized(lock) {
         if (closed || length <= 0) return
         for (first in offsets.map { it / PAGE_SIZE }.distinct()) {
             background.execute {
                 val range = synchronized(lock) {
                     try {
-                        while (!closed && (demandReads > 0 || demandRanges > 0)) lock.wait()
+                        while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
                     } catch (_: InterruptedException) {
                         return@execute
                     }
                     if (closed) return@execute
-                    val last = minOf(first + 1, (length - 1) / PAGE_SIZE)
+                    val last = minOf(first + anchorPages - 1, (length - 1) / PAGE_SIZE)
                     for (index in first..last) pages[index]?.let { anchors[index] = it }
-                    val missing = (first..last).filter { it !in anchors && it !in loading }
+                    val missing = (first..last).dropWhile { it in anchors || it in loading }
+                        .takeWhile { it !in anchors && it !in loading }
                     if (missing.isEmpty()) return@execute
                     missing.forEach { loading[it] = CompletableFuture() }
                     missing.first()..missing.last()
@@ -173,7 +195,8 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
                 length = total
             }
             DataInputStream(http.inputStream).use { input ->
-                for (index in firstPage..lastPage) {
+                val receivedLastPage = last / PAGE_SIZE
+                for (index in firstPage..receivedLastPage) {
                     val bytes = ByteArray(minOf(PAGE_SIZE.toLong(), total - index * PAGE_SIZE).toInt())
                     input.readFully(bytes)
                     synchronized(lock) {
@@ -181,6 +204,11 @@ internal class HttpPageCache(private val url: URL, private val userAgent: String
                         if (pin) anchors[index] = bytes else pages[index] = bytes
                         loading.remove(index)?.complete(bytes)
                         if (loading.isEmpty()) lock.notifyAll()
+                    }
+                }
+                synchronized(lock) {
+                    for (index in receivedLastPage + 1..lastPage) {
+                        loading.remove(index)?.completeExceptionally(IOException("Position past end of media"))
                     }
                 }
             }
