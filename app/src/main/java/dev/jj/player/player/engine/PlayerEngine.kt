@@ -23,6 +23,7 @@ interface PlayerEngine {
         aspectMode: AspectMode = AspectMode.FIT,
         playbackRate: Float = 1f,
         subtitleUris: List<Uri> = emptyList(),
+        subtitleLabels: List<String> = emptyList(),
         selectFirstSubtitle: Boolean = true,
         preferredAudioTrackId: Int? = null,
         preferredSubtitleTrackId: Int? = null,
@@ -55,7 +56,7 @@ interface PlayerEngine {
     fun selectAudioTrack(trackId: Int)
     fun selectSubtitleTrack(trackId: Int)
     fun selectVideoTrack(trackId: Int)
-    fun addExternalSubtitle(uri: Uri, select: Boolean = true, sourceUri: Uri? = uri)
+    fun addExternalSubtitle(uri: Uri, select: Boolean = true, sourceUri: Uri? = uri, label: String? = null)
     fun setSubtitleDelayUs(delayUs: Long)
     fun setAudioDelayUs(delayUs: Long)
 

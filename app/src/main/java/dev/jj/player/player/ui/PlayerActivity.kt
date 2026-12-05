@@ -141,6 +141,7 @@ import dev.jj.player.player.engine.ActiveVlcDialog
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.ExoPlayerEngine
+import dev.jj.player.player.engine.ExoSubtitleSupport
 import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
@@ -491,7 +492,8 @@ class PlayerActivity : ComponentActivity() {
                             currentEngine.addExternalSubtitle(
                                 uri = prepared.playbackUri,
                                 select = true,
-                                sourceUri = prepared.sourceUri
+                                sourceUri = prepared.sourceUri,
+                                label = prepared.displayName
                             )
                             persistCurrentState(currentEngine.state.value)
                         }
@@ -514,7 +516,8 @@ class PlayerActivity : ComponentActivity() {
                             currentEngine.addExternalSubtitle(
                                 uri = prepared.playbackUri,
                                 select = true,
-                                sourceUri = prepared.sourceUri
+                                sourceUri = prepared.sourceUri,
+                                label = prepared.displayName
                             )
                             persistCurrentState(currentEngine.state.value)
                         }
@@ -733,13 +736,12 @@ class PlayerActivity : ComponentActivity() {
             val extension = request.uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
             val exoEligible = request.uri.scheme in setOf("content", "file", "http", "https") &&
                 extension !in setOf("iso", "asf", "wmv", "vob", "ogm", "rm", "rmvb") &&
-                decoderMode == DecoderMode.AUTO &&
-                (saved?.spuDelayUs ?: 0L) == 0L && (saved?.audioDelayUs ?: 0L) == 0L &&
-                settings.extraLibVlcOptions.isBlank() && (engineFlow.value?.getSoftwareVolume() ?: 100) <= 100
+                decoderMode != DecoderMode.HW_DECODE_ONLY &&
+                settings.extraLibVlcOptions.isBlank()
             val deferSubtitles = exoEligible && request.subtitleUris.isEmpty() && saved?.externalSubUri.isNullOrBlank()
             val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
             if (currentRequest !== request || isFinishing) return@launch
-            val useExo = exoEligible && prepared.isEmpty()
+            val useExo = exoEligible && ExoSubtitleSupport.canHandleAll(prepared.map { it.playbackUri })
             val primedCache = if (useExo) {
                 val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
                 ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
@@ -793,6 +795,7 @@ class PlayerActivity : ComponentActivity() {
                 aspectMode = aspectMode,
                 playbackRate = rate,
                 subtitleUris = prepared.map { it.playbackUri },
+                subtitleLabels = prepared.map { it.displayName },
                 selectFirstSubtitle = settings.subtitleLanguage.isBlank() || request.subtitleUris.isNotEmpty() ||
                     saved?.externalSubUri != null || prepared.firstOrNull()?.let {
                         SubtitleResolver.matchesLanguage(it.displayName, settings.subtitleLanguage)
@@ -833,29 +836,64 @@ class PlayerActivity : ComponentActivity() {
             }
             val late = if (restorePreferencesAfterOpen) withContext(Dispatchers.IO) { repository.getState(request.uri) } else null
             if (currentRequest !== request || isFinishing) return@launch
+            var loadedLateSubtitle = false
             if (late != null) {
-                if (!late.externalSubUri.isNullOrBlank() || late.spuDelayUs != 0L || late.audioDelayUs != 0L ||
-                    (request.decoderMode == null && DecoderMode.fromNameOrDefault(late.decoderMode) != decoderMode)
-                ) {
+                val lateDecoder = if (request.decoderMode == null) {
+                    DecoderMode.fromNameOrDefault(late.decoderMode)
+                } else {
+                    decoderMode
+                }
+                val current = engineFlow.value ?: return@launch
+                if (lateDecoder == DecoderMode.HW_DECODE_ONLY && current is ExoPlayerEngine) {
                     openWithSavedState(request, late, settings, activeEngine.currentPositionMs())
                     return@launch
                 }
-                val current = engineFlow.value ?: return@launch
-                current.setAspectMode(AspectMode.fromNameOrDefault(late.aspectMode))
-                if (late.playbackRate != rate) current.setRate(late.playbackRate)
-                if (late.audioTrackId >= 0 || late.subtitleTrackId >= 0 || late.subtitleTrackId == SUBTITLES_DISABLED) {
+                if (lateDecoder != decoderMode) current.setDecoderMode(lateDecoder)
+                if (late.spuDelayUs != 0L) current.setSubtitleDelayUs(late.spuDelayUs)
+                if (late.audioDelayUs != 0L) current.setAudioDelayUs(late.audioDelayUs)
+                if (!late.externalSubUri.isNullOrBlank()) {
+                    val savedSubUri = runCatching { Uri.parse(late.externalSubUri) }.getOrNull()
+                    val preparedLate = savedSubUri?.let { subUri ->
+                        withContext(Dispatchers.IO) {
+                            SubtitlePreprocessor.prepare(
+                                context = this@PlayerActivity,
+                                sourceUri = subUri,
+                                preferredSmiClass = settings.preferredSmiClass,
+                                fallbackCharset = settings.fallbackEncoding,
+                                appearance = settings
+                            )
+                        }
+                    }
+                    if (currentRequest !== request || isFinishing) return@launch
+                    if (preparedLate != null) {
+                        uiPreparedSubtitles = listOf(preparedLate)
+                        current.addExternalSubtitle(
+                            uri = preparedLate.playbackUri,
+                            select = late.subtitleTrackId != SUBTITLES_DISABLED,
+                            sourceUri = preparedLate.sourceUri,
+                            label = preparedLate.displayName
+                        )
+                        loadedLateSubtitle = true
+                    }
+                }
+                val activeAfterLate = engineFlow.value ?: return@launch
+                activeAfterLate.setAspectMode(AspectMode.fromNameOrDefault(late.aspectMode))
+                if (late.playbackRate != rate) activeAfterLate.setRate(late.playbackRate)
+                if (late.audioTrackId >= 0 || (!loadedLateSubtitle && late.subtitleTrackId >= 0) || late.subtitleTrackId == SUBTITLES_DISABLED) {
                     launch {
-                        current.state.first { it.uri != request.uri || it.audioTracks.isNotEmpty() || it.videoTracks.isNotEmpty() }
-                        if (currentRequest === request && current === engineFlow.value && current.state.value.uri == request.uri) {
-                            if (late.audioTrackId >= 0) current.selectAudioTrack(late.audioTrackId)
-                            if (late.subtitleTrackId >= 0 || late.subtitleTrackId == SUBTITLES_DISABLED) {
-                                current.selectSubtitleTrack(late.subtitleTrackId.coerceAtLeast(-1))
+                        activeAfterLate.state.first { it.uri != request.uri || it.audioTracks.isNotEmpty() || it.videoTracks.isNotEmpty() }
+                        if (currentRequest === request && activeAfterLate === engineFlow.value && activeAfterLate.state.value.uri == request.uri) {
+                            if (late.audioTrackId >= 0) activeAfterLate.selectAudioTrack(late.audioTrackId)
+                            if (late.subtitleTrackId == SUBTITLES_DISABLED) {
+                                activeAfterLate.selectSubtitleTrack(-1)
+                            } else if (!loadedLateSubtitle && late.subtitleTrackId >= 0) {
+                                activeAfterLate.selectSubtitleTrack(late.subtitleTrackId)
                             }
                         }
                     }
                 }
             }
-            if (deferSubtitles && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content")) {
+            if (deferSubtitles && !loadedLateSubtitle && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content")) {
                 val discovered = prepareSubtitles()
                 if (currentRequest !== request || isFinishing) return@launch
                 if (discovered.isNotEmpty()) {
@@ -866,10 +904,15 @@ class PlayerActivity : ComponentActivity() {
                     if (current.state.value.uri != request.uri) return@launch
                     uiPreparedSubtitles = discovered
                     if (current is ExoPlayerEngine) {
-                        current.openDiscoveredSubtitles(discovered.map { it.playbackUri }, select, discovered.first().sourceUri)
+                        current.openDiscoveredSubtitles(
+                            uris = discovered.map { it.playbackUri },
+                            selectFirst = select,
+                            source = discovered.first().sourceUri,
+                            labels = discovered.map { it.displayName }
+                        )
                     } else {
                         discovered.forEachIndexed { index, subtitle ->
-                            current.addExternalSubtitle(subtitle.playbackUri, select && index == 0, subtitle.sourceUri)
+                            current.addExternalSubtitle(subtitle.playbackUri, select && index == 0, subtitle.sourceUri, subtitle.displayName)
                         }
                     }
                 }

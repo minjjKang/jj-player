@@ -1,6 +1,8 @@
 package dev.jj.player.player.engine
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
 import android.view.Gravity
 import android.view.SurfaceView
 import android.widget.FrameLayout
@@ -8,7 +10,9 @@ import androidx.annotation.OptIn
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+import java.io.File
 import org.videolan.libvlc.util.VLCVideoLayout
 
 @OptIn(UnstableApi::class)
@@ -17,12 +21,47 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         val frame = AspectRatioFrameLayout(context)
         val video = SurfaceView(context).also(frame::addView)
         private var subtitles: SubtitleView? = null
+        private var subtitleConfig: VlcEngineConfig? = null
+
+        fun applySubtitleStyle(config: VlcEngineConfig) {
+            subtitleConfig = config
+            subtitles?.let { configureSubtitleView(it, config) }
+        }
 
         fun showCues(cues: List<Cue>) {
             if (subtitles == null && cues.isNotEmpty()) {
-                subtitles = SubtitleView(frame.context).also(frame::addView)
+                subtitles = SubtitleView(frame.context).also { view ->
+                    subtitleConfig?.let { configureSubtitleView(view, it) }
+                    frame.addView(view)
+                }
             }
             subtitles?.setCues(cues)
+        }
+
+        private fun configureSubtitleView(view: SubtitleView, config: VlcEngineConfig) {
+            val foreground = 0xFF000000.toInt() or (config.subtitleColor and 0x00FFFFFF)
+            val background = if (config.subtitleBackgroundOpacity > 0) {
+                config.subtitleBackgroundOpacity.coerceIn(0, 255) shl 24
+            } else {
+                Color.TRANSPARENT
+            }
+            val edgeType = if (config.subtitleOutlineThickness > 0) {
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE
+            } else {
+                CaptionStyleCompat.EDGE_TYPE_NONE
+            }
+            val edgeColor = if (config.subtitleOutlineThickness > 0) Color.BLACK else Color.TRANSPARENT
+            val baseTypeface = config.subtitleFontDirectory
+                ?.let { File(it, "font.ttf").takeIf(File::isFile) }
+                ?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() }
+                ?: Typeface.DEFAULT
+            val typeface = if (config.subtitleBold) Typeface.create(baseTypeface, Typeface.BOLD) else baseTypeface
+            view.setStyle(CaptionStyleCompat(foreground, background, Color.TRANSPARENT, edgeType, edgeColor, typeface))
+            val fraction = (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 16f / config.subtitleRelFontSize.coerceIn(10, 32))
+                .coerceIn(0.025f, 0.11f)
+            view.setFractionalTextSize(fraction)
+            view.setApplyEmbeddedStyles(true)
+            view.setApplyEmbeddedFontSizes(true)
         }
     }
 

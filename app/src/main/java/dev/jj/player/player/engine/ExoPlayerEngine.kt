@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -23,6 +24,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
@@ -43,16 +45,20 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.jj.player.R
 import dev.jj.player.media.CachedVideoDataSource
 import dev.jj.player.media.HttpPageCache
 import dev.jj.player.player.ui.ScrubKeyframes
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -164,8 +170,13 @@ internal class ExoPlayerEngine(
     private object CachedMedia
 
     private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
+        @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
+        @Volatile var subtitleDelayUs: Long = 0L
+        @Volatile var audioDelayUs: Long = 0L
+        val volumeBoost = VolumeBoostAudioProcessor()
+
         init {
-            setMediaCodecSelector(DecoderWarmup.selector)
+            setMediaCodecSelector(DecoderWarmup.selectorFor { decoderMode })
             setEnableDecoderFallback(true)
         }
 
@@ -178,6 +189,17 @@ internal class ExoPlayerEngine(
             context: Context, output: MetadataOutput, outputLooper: Looper, extensionRendererMode: Int,
             out: ArrayList<Renderer>
         ) = Unit
+
+        override fun buildTextRenderers(
+            context: Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int,
+            out: ArrayList<Renderer>
+        ) {
+            val base = ArrayList<Renderer>()
+            super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, base)
+            base.forEach { renderer ->
+                out.add(DelayedTextRenderer(renderer) { subtitleDelayUs })
+            }
+        }
 
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val defaultFactory = super.getCodecAdapterFactory()
@@ -239,9 +261,24 @@ internal class ExoPlayerEngine(
             val sink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioOutputPlaybackParameters(enablePlaybackParams)
+                .setAudioProcessors(arrayOf(volumeBoost))
                 .setAudioOutputProvider(provider)
                 .build()
             return object : ForwardingAudioSink(sink) {
+                override fun handleBuffer(
+                    buffer: ByteBuffer,
+                    presentationTimeUs: Long,
+                    encodedAccessUnitCount: Int
+                ): Boolean {
+                    val delay = audioDelayUs
+                    val shifted = if (delay == 0L || presentationTimeUs == C.TIME_UNSET) {
+                        presentationTimeUs
+                    } else {
+                        (presentationTimeUs + delay).coerceAtLeast(0L)
+                    }
+                    return sink.handleBuffer(buffer, shifted, encodedAccessUnitCount)
+                }
+
                 override fun flush() {
                     provider.resettingPosition = true
                     try {
@@ -273,8 +310,14 @@ internal class ExoPlayerEngine(
     val firstFrame = MutableStateFlow(false)
     private var prefetched = false
     private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
+    private data class ExternalSubtitle(val playbackUri: Uri, val sourceUri: Uri?, val label: String, val mimeType: String)
     private var discoveredSidecars: Sidecars? = null
-    private var fallback: ((DecoderMode, (PlayerEngine) -> Unit) -> Unit)? = null
+    private var externalSubtitles: List<ExternalSubtitle> = emptyList()
+    private var pendingSelectExternalSubtitle = false
+    private var activeSubtitleDataSource: DataSource.Factory? = null
+    private var activeVideoSourceBuilder: ((Boolean) -> MediaSource)? = null
+    private var subtitleParserFactory: DefaultSubtitleParserFactory? = null
+    private var fallback: ((DecoderMode?, (PlayerEngine) -> Unit) -> Unit)? = null
     private var retryWithoutPageCache: (() -> Unit)? = null
     private var anchorMs: Long? = null
     private var swipeOriginMs: Long? = null
@@ -301,6 +344,12 @@ internal class ExoPlayerEngine(
         override fun run() {
             publish()
             handler.postDelayed(this, 250)
+        }
+    }
+
+    private val resyncSeek = Runnable {
+        if (state.value.uri != null && player.playbackState != Player.STATE_IDLE && !dragging) {
+            seekTo(currentPositionMs(), fast = false)
         }
     }
 
@@ -374,12 +423,21 @@ internal class ExoPlayerEngine(
                 }
                 preferredAudio?.let { selectAudioTrack(it) }
                 preferredText?.let { selectSubtitleTrack(it) }
+                if (pendingSelectExternalSubtitle && preferredText == null && !state.value.subtitlesExplicitlyDisabled) {
+                    val extIndex = tracks(C.TRACK_TYPE_TEXT).indexOfFirst { (group, index) ->
+                        group.getTrackFormat(index).id?.startsWith("ext:") == true
+                    }
+                    if (extIndex >= 0) {
+                        pendingSelectExternalSubtitle = false
+                        selectSubtitleTrack(extIndex)
+                    }
+                }
                 preferredAudio = null
                 preferredText = null
                 mutableState.update {
                     it.copy(
                         audioTracks = trackInfo(C.TRACK_TYPE_AUDIO),
-                        subtitleTracks = trackInfo(C.TRACK_TYPE_TEXT),
+                        subtitleTracks = subtitleTrackInfo(),
                         videoTracks = trackInfo(C.TRACK_TYPE_VIDEO)
                     )
                 }
@@ -416,18 +474,26 @@ internal class ExoPlayerEngine(
 
     override fun open(
         uri: Uri, title: String, startPositionMs: Long, decoderMode: DecoderMode, aspectMode: AspectMode,
-        playbackRate: Float, subtitleUris: List<Uri>, selectFirstSubtitle: Boolean, preferredAudioTrackId: Int?,
-        preferredSubtitleTrackId: Int?, spuDelayUs: Long, audioDelayUs: Long, externalSubtitleUri: Uri?,
-        httpUserAgent: String?, httpReferer: String?
+        playbackRate: Float, subtitleUris: List<Uri>, subtitleLabels: List<String>, selectFirstSubtitle: Boolean,
+        preferredAudioTrackId: Int?, preferredSubtitleTrackId: Int?, spuDelayUs: Long, audioDelayUs: Long,
+        externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?
     ) {
         if (state.value.uri != null) stop()
+        built.renderers.decoderMode = decoderMode
+        built.renderers.subtitleDelayUs = spuDelayUs
+        built.renderers.audioDelayUs = audioDelayUs
+        built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
         preferredAudio = preferredAudioTrackId
         preferredText = preferredSubtitleTrackId
+        val parsedSubtitles = parseExternalSubtitles(subtitleUris, subtitleLabels, externalSubtitleUri)
+        externalSubtitles = parsedSubtitles.orEmpty()
+        pendingSelectExternalSubtitle = externalSubtitles.isNotEmpty() && selectFirstSubtitle && preferredSubtitleTrackId != -1
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferredSubtitleTrackId == -1).build()
         mutableState.value = PlayerState(uri = uri, title = title, aspectMode = aspectMode, playbackRate = playbackRate,
-            requestedDecoderMode = decoderMode, subtitlesExplicitlyDisabled = preferredSubtitleTrackId == -1)
+            requestedDecoderMode = decoderMode, subtitlesExplicitlyDisabled = preferredSubtitleTrackId == -1,
+            spuDelayUs = spuDelayUs, audioDelayUs = audioDelayUs, externalSubtitleUri = externalSubtitleUri)
         applyAspect()
         val agent = httpUserAgent ?: config.userAgent.ifBlank { null }
         val http = DefaultHttpDataSource.Factory().setUserAgent(agent)
@@ -436,18 +502,18 @@ internal class ExoPlayerEngine(
         val pages = primedCache ?: createPageCache(uri, agent, httpReferer)
         primedCache = null
         cache = pages
-        val source = if (pages == null) DefaultDataSource.Factory(context, http)
-            else DataSource.Factory { CachedVideoDataSource(pages) }
+        val directDataSource = DefaultDataSource.Factory(context, http)
+        activeSubtitleDataSource = directDataSource
         Log.d("JJStartup", "Opening media")
         val videoWarmup = built.renderers.videoWarmup ?: DecoderWarmup()
         val audioWarmup = built.renderers.audioWarmup ?: DecoderWarmup()
         built.renderers.videoWarmup = videoWarmup
         built.renderers.audioWarmup = audioWarmup
-        val onTrackFormat: (Int, androidx.media3.common.Format) -> Unit = { type, format ->
+        val onTrackFormat: (Int, Format) -> Unit = { type, format ->
             if (type == C.TRACK_TYPE_AUDIO) {
                 audioWarmup.start(format)
             } else {
-                videoWarmup.start(format)
+                videoWarmup.start(format, built.renderers.decoderMode)
                 if (format.width > 0 && format.height > 0) {
                     handler.post {
                         if (state.value.uri == uri && !firstFrame.value && player.videoFormat == null) {
@@ -468,22 +534,27 @@ internal class ExoPlayerEngine(
             }, onTrackFormat)
             else -> ScrubKeyframes(onInitialTrackFormat = onTrackFormat)
         }
-        val item = MediaItem.Builder().setUri(uri).setTag(if (pages != null) CachedMedia else null).build()
-        val media = if (extension in setOf("mp4", "m4v", "mov", "mkv", "webm")) {
-            ProgressiveMediaSource.Factory(source, keyframes)
-                .setContinueLoadingCheckIntervalBytes(512 * 1024)
-                .createMediaSource(item)
-        } else {
-            built.meter.enableEstimates()
-            DefaultMediaSourceFactory(source, keyframes).createMediaSource(item)
+        val videoBuilder: (Boolean) -> MediaSource = { useCache ->
+            val currentPages = if (useCache) cache else null
+            val source = if (currentPages == null) directDataSource
+                else DataSource.Factory { CachedVideoDataSource(currentPages) }
+            val item = MediaItem.Builder().setUri(uri).setTag(if (currentPages != null) CachedMedia else null).build()
+            if (extension in setOf("mp4", "m4v", "mov", "mkv", "webm")) {
+                ProgressiveMediaSource.Factory(source, keyframes)
+                    .setContinueLoadingCheckIntervalBytes(512 * 1024)
+                    .createMediaSource(item)
+            } else {
+                built.meter.enableEstimates()
+                DefaultMediaSourceFactory(source, keyframes).createMediaSource(item)
+            }
         }
+        activeVideoSourceBuilder = videoBuilder
+        val media = wrapWithSubtitles(videoBuilder(pages != null))
         retryWithoutPageCache = if (pages != null) {
             {
                 cache?.close()
                 cache = null
-                val directSource = DefaultDataSource.Factory(context, http)
-                val directItem = MediaItem.fromUri(uri)
-                val directMedia = ProgressiveMediaSource.Factory(directSource, keyframes).createMediaSource(directItem)
+                val directMedia = wrapWithSubtitles(videoBuilder(false))
                 player.setMediaSource(directMedia, currentPositionMs().coerceAtLeast(startPositionMs.coerceAtLeast(0)))
                 player.prepare()
                 player.play()
@@ -495,19 +566,38 @@ internal class ExoPlayerEngine(
             val resume = if (dragging) resumeAfterScrub else player.playWhenReady
             val layout = host
             val volume = volumePercent
-            val subtitles = discoveredSidecars
+            val sidecars = discoveredSidecars
+            val fallbackUris = sidecars?.uris ?: externalSubtitles.map { it.playbackUri }
+            val fallbackSource = sidecars?.source ?: current.externalSubtitleUri
+            val fallbackMode = mode ?: current.requestedDecoderMode
             val vlc = PlaybackEngines.acquire(context, config, false)
             layout?.let(vlc::attachVideoLayout)
-            vlc.open(uri, title, position, mode, current.aspectMode, current.playbackRate,
-                subtitleUris = subtitles?.uris.orEmpty(),
-                selectFirstSubtitle = subtitles?.selectFirst ?: true,
-                externalSubtitleUri = subtitles?.source,
+            vlc.open(
+                uri = uri,
+                title = title,
+                startPositionMs = position,
+                decoderMode = fallbackMode,
+                aspectMode = current.aspectMode,
+                playbackRate = current.playbackRate,
+                subtitleUris = fallbackUris,
+                selectFirstSubtitle = sidecars?.selectFirst ?: !current.subtitlesExplicitlyDisabled,
                 preferredSubtitleTrackId = if (current.subtitlesExplicitlyDisabled) -1 else null,
-                httpUserAgent = httpUserAgent, httpReferer = httpReferer)
+                spuDelayUs = current.spuDelayUs,
+                audioDelayUs = current.audioDelayUs,
+                externalSubtitleUri = fallbackSource,
+                httpUserAgent = httpUserAgent,
+                httpReferer = httpReferer
+            )
             vlc.setSoftwareVolume(volume)
             apply(vlc)
             if (!resume) vlc.pause()
         }
+        if (parsedSubtitles == null) {
+            discoveredSidecars = Sidecars(subtitleUris, selectFirstSubtitle, externalSubtitleUri ?: subtitleUris.first())
+            requestFallback(decoderMode)
+            return
+        }
+        player.volume = volumePercent.coerceAtMost(100) / 100f
         player.setMediaSource(media, startPositionMs.coerceAtLeast(0))
         player.setPlaybackSpeed(playbackRate)
         player.setSeekParameters(SeekParameters.EXACT)
@@ -516,11 +606,58 @@ internal class ExoPlayerEngine(
         handler.post(tick)
     }
 
+    private fun parseExternalSubtitles(
+        uris: List<Uri>,
+        labels: List<String>,
+        sourceUri: Uri?
+    ): List<ExternalSubtitle>? {
+        if (uris.isEmpty()) return emptyList()
+        return uris.mapIndexed { index, subUri ->
+            val mime = ExoSubtitleSupport.mimeTypeFor(subUri) ?: return null
+            val source = if (index == 0) sourceUri else null
+            val label = ExoSubtitleSupport.labelFor(subUri, source, labels.getOrNull(index), index)
+            ExternalSubtitle(subUri, source, label, mime)
+        }
+    }
+
+    private fun wrapWithSubtitles(videoSource: MediaSource): MediaSource {
+        if (externalSubtitles.isEmpty()) return videoSource
+        val dataSource = activeSubtitleDataSource ?: return videoSource
+        val parserFactory = subtitleParserFactory ?: DefaultSubtitleParserFactory().also { subtitleParserFactory = it }
+        val subtitleSources = externalSubtitles.mapIndexed { index, sub ->
+            val format = Format.Builder()
+                .setId("ext:$index")
+                .setSampleMimeType(sub.mimeType)
+                .setLabel(sub.label)
+                .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                .build()
+            val extractors = ExtractorsFactory {
+                arrayOf(DelayedSubtitleExtractor(parserFactory.create(format), format) { built.renderers.subtitleDelayUs })
+            }
+            ProgressiveMediaSource.Factory(dataSource, extractors)
+                .createMediaSource(MediaItem.fromUri(sub.playbackUri))
+        }
+        return MergingMediaSource(videoSource, *subtitleSources.toTypedArray())
+    }
+
+    private fun reloadMediaSourcePreservingPosition(forceDecoderReinit: Boolean = false) {
+        val builder = activeVideoSourceBuilder ?: return
+        if (state.value.uri == null) return
+        val position = currentPositionMs()
+        val resume = if (dragging) resumeAfterScrub else player.playWhenReady
+        val media = wrapWithSubtitles(builder(cache != null))
+        if (forceDecoderReinit) player.stop()
+        player.setMediaSource(media, position)
+        player.prepare()
+        if (resume) player.play() else player.pause()
+    }
+
     override fun attachVideoLayout(layout: PlaybackVideoLayout) {
         if (host === layout) return
         detachVideoLayout()
         host = layout
         val surface = layout.preparePrimary()
+        surface.applySubtitleStyle(config)
         output = surface
         player.setVideoSurfaceView(surface.video)
         surface.showCues(player.currentCues.cues)
@@ -634,7 +771,7 @@ internal class ExoPlayerEngine(
     fun endScrub() {
         if (dragging) {
             cache?.scrubbing = false
-            player.volume = volumePercent / 100f
+            player.volume = volumePercent.coerceAtMost(100) / 100f
             if (resumeAfterScrub) player.play() else player.pause()
         }
         dragging = false
@@ -669,12 +806,9 @@ internal class ExoPlayerEngine(
     }
     override fun isLocalMedia() = state.value.uri?.scheme in setOf("file", "content")
     override fun setSoftwareVolume(percent: Int) {
-        if (percent > 100) {
-            requestFallback { it.setSoftwareVolume(percent) }
-        } else {
-            volumePercent = percent.coerceAtLeast(0)
-            if (!dragging) player.volume = volumePercent / 100f
-        }
+        volumePercent = percent.coerceIn(0, 200)
+        built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
+        if (!dragging) player.volume = volumePercent.coerceAtMost(100) / 100f
     }
     override fun getSoftwareVolume() = volumePercent
 
@@ -685,6 +819,21 @@ internal class ExoPlayerEngine(
         val format = group.getTrackFormat(index)
         TrackInfo(id, format.label ?: format.language ?: format.sampleMimeType.orEmpty(), group.isTrackSelected(index))
     }
+
+    private fun subtitleTrackInfo(): List<TrackInfo> {
+        val items = tracks(C.TRACK_TYPE_TEXT)
+        if (items.isEmpty()) return emptyList()
+        val hasSelected = items.any { (group, index) -> group.isTrackSelected(index) }
+        val offSelected = state.value.subtitlesExplicitlyDisabled || !hasSelected
+        return buildList {
+            add(TrackInfo(-1, context.getString(R.string.subtitle_off), offSelected))
+            items.forEachIndexed { id, (group, index) ->
+                val format = group.getTrackFormat(index)
+                add(TrackInfo(id, format.label ?: format.language ?: format.sampleMimeType.orEmpty(), group.isTrackSelected(index)))
+            }
+        }
+    }
+
     private fun select(type: Int, id: Int) {
         val selection = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
             .setTrackTypeDisabled(type, id < 0)
@@ -694,29 +843,105 @@ internal class ExoPlayerEngine(
         }
         player.trackSelectionParameters = selection.build()
     }
-    override fun selectAudioTrack(trackId: Int) = select(C.TRACK_TYPE_AUDIO, trackId)
+    override fun selectAudioTrack(trackId: Int) {
+        val target = tracks(C.TRACK_TYPE_AUDIO).getOrNull(trackId)
+        if (target != null && !target.first.isTrackSupported(target.second)) {
+            requestFallback()
+            return
+        }
+        select(C.TRACK_TYPE_AUDIO, trackId)
+    }
     override fun selectVideoTrack(trackId: Int) = select(C.TRACK_TYPE_VIDEO, trackId)
     override fun selectSubtitleTrack(trackId: Int) {
+        pendingSelectExternalSubtitle = false
         select(C.TRACK_TYPE_TEXT, trackId)
-        mutableState.update { it.copy(subtitlesExplicitlyDisabled = trackId < 0) }
+        if (trackId < 0) output?.showCues(emptyList())
+        mutableState.update {
+            it.copy(
+                subtitlesExplicitlyDisabled = trackId < 0,
+                subtitleTracks = subtitleTrackInfo()
+            )
+        }
     }
-    fun openDiscoveredSubtitles(uris: List<Uri>, selectFirst: Boolean, source: Uri) {
-        discoveredSidecars = Sidecars(uris, selectFirst, source)
-        fallback?.invoke(DecoderMode.AUTO) {}
+    fun openDiscoveredSubtitles(uris: List<Uri>, selectFirst: Boolean, source: Uri, labels: List<String> = emptyList()) {
+        val parsed = parseExternalSubtitles(uris, labels, source)
+        if (parsed == null) {
+            discoveredSidecars = Sidecars(uris, selectFirst, source)
+            requestFallback()
+            return
+        }
+        externalSubtitles = parsed
+        val shouldSelect = selectFirst && !state.value.subtitlesExplicitlyDisabled
+        pendingSelectExternalSubtitle = shouldSelect
+        mutableState.update { it.copy(externalSubtitleUri = source) }
+        reloadMediaSourcePreservingPosition()
     }
 
-    private fun requestFallback(mode: DecoderMode = DecoderMode.AUTO, apply: (PlayerEngine) -> Unit = {}) {
+    private fun requestFallback(mode: DecoderMode? = null, apply: (PlayerEngine) -> Unit = {}) {
         val transfer = fallback ?: return
         // Leave the Media3 callback before releasing its player.
         handler.post {
             if (fallback === transfer && PlaybackEngines.engine.value === this) transfer(mode, apply)
         }
     }
-    override fun setDecoderMode(mode: DecoderMode) { if (mode != DecoderMode.AUTO) requestFallback(mode) }
-    override fun setSubtitleDelayUs(delayUs: Long) { if (delayUs != 0L) requestFallback { it.setSubtitleDelayUs(delayUs) } }
-    override fun setAudioDelayUs(delayUs: Long) { if (delayUs != 0L) requestFallback { it.setAudioDelayUs(delayUs) } }
-    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) =
-        requestFallback { it.addExternalSubtitle(uri, select, sourceUri) }
+    override fun setDecoderMode(mode: DecoderMode) {
+        if (mode == DecoderMode.HW_DECODE_ONLY) {
+            requestFallback(mode)
+            return
+        }
+        if (mode == state.value.requestedDecoderMode) return
+        built.renderers.decoderMode = mode
+        built.renderers.videoWarmup?.close()
+        built.renderers.videoWarmup = null
+        mutableState.update { it.copy(requestedDecoderMode = mode) }
+        reloadMediaSourcePreservingPosition(forceDecoderReinit = true)
+    }
+    override fun setSubtitleDelayUs(delayUs: Long) {
+        if (built.renderers.subtitleDelayUs == delayUs && state.value.spuDelayUs == delayUs) return
+        built.renderers.subtitleDelayUs = delayUs
+        mutableState.update { it.copy(spuDelayUs = delayUs) }
+        handler.removeCallbacks(resyncSeek)
+        handler.postDelayed(resyncSeek, 120)
+    }
+    override fun setAudioDelayUs(delayUs: Long) {
+        if (built.renderers.audioDelayUs == delayUs && state.value.audioDelayUs == delayUs) return
+        built.renderers.audioDelayUs = delayUs
+        mutableState.update { it.copy(audioDelayUs = delayUs) }
+        handler.removeCallbacks(resyncSeek)
+        handler.postDelayed(resyncSeek, 120)
+    }
+    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?, label: String?) {
+        val mime = ExoSubtitleSupport.mimeTypeFor(uri)
+        if (mime == null) {
+            requestFallback { it.addExternalSubtitle(uri, select, sourceUri, label) }
+            return
+        }
+        val effectiveSource = sourceUri ?: uri
+        val next = ExternalSubtitle(
+            playbackUri = uri,
+            sourceUri = effectiveSource,
+            label = ExoSubtitleSupport.labelFor(uri, effectiveSource, label),
+            mimeType = mime
+        )
+        externalSubtitles = listOf(next) + externalSubtitles.filterNot {
+            it.playbackUri == uri || (it.sourceUri != null && it.sourceUri == effectiveSource)
+        }
+        if (select) {
+            preferredText = null
+            pendingSelectExternalSubtitle = true
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+        }
+        mutableState.update {
+            it.copy(
+                externalSubtitleUri = effectiveSource,
+                subtitlesExplicitlyDisabled = if (select) false else it.subtitlesExplicitlyDisabled
+            )
+        }
+        reloadMediaSourcePreservingPosition()
+    }
 
     override fun clearError() { mutableState.update { it.copy(errorMessage = null) } }
     override fun clearFallbackNotice() { mutableState.update { it.copy(fallbackNotice = null) } }
@@ -737,12 +962,19 @@ internal class ExoPlayerEngine(
         fallback = null
         retryWithoutPageCache = null
         discoveredSidecars = null
+        externalSubtitles = emptyList()
+        pendingSelectExternalSubtitle = false
+        activeSubtitleDataSource = null
+        activeVideoSourceBuilder = null
+        built.renderers.subtitleDelayUs = 0L
+        built.renderers.audioDelayUs = 0L
         endScrub()
         cache?.close()
         cache = null
         firstFrame.value = false
         prefetched = false
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(resyncSeek)
         mutableState.value = PlayerState()
         resumeOnForeground = false
         resumeAfterScrub = false

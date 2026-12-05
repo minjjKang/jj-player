@@ -17,13 +17,22 @@ import kotlin.concurrent.thread
 @OptIn(UnstableApi::class)
 internal class DecoderWarmup {
     companion object {
-        val selector = MediaCodecSelector { mime, secure, tunneling ->
+        val selector = selectorFor { DecoderMode.AUTO }
+
+        fun selectorFor(modeProvider: () -> DecoderMode) = MediaCodecSelector { mime, secure, tunneling ->
             val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !secure && !tunneling && mime.startsWith("video/")) {
-                codecs.sortedByDescending {
+            if (!mime.startsWith("video/")) return@MediaCodecSelector codecs
+            val filtered = when (modeProvider()) {
+                DecoderMode.AUTO -> codecs
+                DecoderMode.HW_PLUS -> codecs.filter { it.hardwareAccelerated }
+                DecoderMode.SW -> codecs.filter { it.softwareOnly || !it.hardwareAccelerated }
+                DecoderMode.HW_DECODE_ONLY -> codecs
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !secure && !tunneling) {
+                filtered.sortedByDescending {
                     it.hardwareAccelerated && it.capabilities?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) == true
                 }
-            } else codecs
+            } else filtered
         }
     }
 
@@ -31,12 +40,12 @@ internal class DecoderWarmup {
     private var pendingMime: String? = null
     private var finished = false
 
-    fun start(format: Format) {
-        if (format.drmInitData == null) format.sampleMimeType?.let(::start)
+    fun start(format: Format, mode: DecoderMode = DecoderMode.AUTO) {
+        if (format.drmInitData == null) format.sampleMimeType?.let { start(it, mode) }
     }
 
     @Synchronized
-    fun start(mime: String) {
+    fun start(mime: String, mode: DecoderMode = DecoderMode.AUTO) {
         if (finished || (pending != null && mime == pendingMime)) return
         pending?.thenAcceptAsync { it?.release() }
         val result = CompletableFuture<MediaCodec?>()
@@ -44,7 +53,7 @@ internal class DecoderWarmup {
         pendingMime = mime
         thread(name = "Decoder allocation: $mime") {
             val codec = try {
-                val info = selector.getDecoderInfos(mime, false, false).firstOrNull()
+                val info = selectorFor { mode }.getDecoderInfos(mime, false, false).firstOrNull()
                 info?.let { MediaCodec.createByCodecName(it.name) }
             } catch (_: Exception) {
                 null

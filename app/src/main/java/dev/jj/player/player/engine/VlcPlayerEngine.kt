@@ -247,6 +247,7 @@ class VlcPlayerEngine(
         aspectMode: AspectMode,
         playbackRate: Float,
         subtitleUris: List<Uri>,
+        subtitleLabels: List<String>,
         selectFirstSubtitle: Boolean,
         preferredAudioTrackId: Int?,
         preferredSubtitleTrackId: Int?,
@@ -689,7 +690,7 @@ class VlcPlayerEngine(
         refreshTracks()
     }
 
-    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?) {
+    override fun addExternalSubtitle(uri: Uri, select: Boolean, sourceUri: Uri?, label: String?) {
         if (select) {
             pendingSubtitleTrackId = null
             _state.update { it.copy(subtitlesExplicitlyDisabled = false) }
