@@ -28,9 +28,10 @@ internal class HttpPageCache(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > anchorCapacity
     }
     private val loading = mutableMapOf<Long, CompletableFuture<ByteArray>>()
+    private val requestedAnchors = mutableSetOf<Long>()
     private val lock = Object()
     private val readers = Executors.newFixedThreadPool(3)
-    private val background = Executors.newFixedThreadPool(2)
+    private val background = Executors.newFixedThreadPool(if (progressiveReadAhead) 3 else 2)
     private var demandReads = 0
     private var demandRanges = 0
     private var lastDemand = -1L
@@ -127,29 +128,34 @@ internal class HttpPageCache(
     /** Demand can join a reserved range as soon as its individual page arrives. */
     fun prefetch(offsets: List<Long>) = synchronized(lock) {
         if (closed || length <= 0) return
-        for (first in offsets.map { it / PAGE_SIZE }.distinct()) {
+        for (first in offsets.map { it / PAGE_SIZE }.distinct().take(64)) {
+            val last = minOf(first + anchorPages - 1, (length - 1) / PAGE_SIZE)
+            requestedAnchors.addAll(first..last)
             background.execute {
-                val range = synchronized(lock) {
+                var cursor = first
+                while (cursor <= last) {
+                    val range = synchronized(lock) {
+                        try {
+                            while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
+                        } catch (_: InterruptedException) {
+                            return@execute
+                        }
+                        if (closed) return@execute
+                        for (index in cursor..last) pages.remove(index)?.let { anchors[index] = it }
+                        val missing = (cursor..last).dropWhile { it in anchors || it in loading }
+                            .takeWhile { it !in anchors && it !in loading }
+                        if (missing.isEmpty()) return@execute
+                        missing.forEach { loading[it] = CompletableFuture() }
+                        missing.first()..missing.last()
+                    }
                     try {
-                        while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
-                    } catch (_: InterruptedException) {
-                        return@execute
+                        fetchPages(range.first, range.last)
+                    } catch (failure: Exception) {
+                        synchronized(lock) {
+                            for (index in range) loading.remove(index)?.completeExceptionally(failure)
+                        }
                     }
-                    if (closed) return@execute
-                    val last = minOf(first + anchorPages - 1, (length - 1) / PAGE_SIZE)
-                    for (index in first..last) pages[index]?.let { anchors[index] = it }
-                    val missing = (first..last).dropWhile { it in anchors || it in loading }
-                        .takeWhile { it !in anchors && it !in loading }
-                    if (missing.isEmpty()) return@execute
-                    missing.forEach { loading[it] = CompletableFuture() }
-                    missing.first()..missing.last()
-                }
-                try {
-                    fetchPages(range.first, range.last, pin = true)
-                } catch (failure: Exception) {
-                    synchronized(lock) {
-                        for (index in range) loading.remove(index)?.completeExceptionally(failure)
-                    }
+                    cursor = range.last + 1
                 }
             }
         }
@@ -165,7 +171,7 @@ internal class HttpPageCache(
         return size
     }
 
-    private fun fetchPages(firstPage: Long, lastPage: Long, pin: Boolean = false) {
+    private fun fetchPages(firstPage: Long, lastPage: Long) {
         val start = firstPage * PAGE_SIZE
         val lastOffset = lastPage * PAGE_SIZE
         val end = lastOffset + minOf(PAGE_SIZE - 1L, Long.MAX_VALUE - lastOffset)
@@ -211,7 +217,7 @@ internal class HttpPageCache(
                     input.readFully(bytes)
                     synchronized(lock) {
                         if (closed) throw IOException("Media closed")
-                        if (pin) anchors[index] = bytes else pages[index] = bytes
+                        if (index in requestedAnchors) anchors[index] = bytes else pages[index] = bytes
                         loading.remove(index)?.complete(bytes)
                         if (loading.isEmpty()) lock.notifyAll()
                     }

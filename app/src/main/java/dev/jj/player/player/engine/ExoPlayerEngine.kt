@@ -12,12 +12,15 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -34,6 +37,7 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
@@ -74,7 +78,12 @@ internal class ExoPlayerEngine(
         val constructionPending get() = warming?.isDone == false
 
         fun warmPlayer(context: Context) {
-            val task = FutureTask { buildPlayer(context.applicationContext) }
+            val task = FutureTask {
+                val renderers = PlaybackRenderers(context.applicationContext)
+                renderers.videoWarmup = DecoderWarmup().apply { start(MimeTypes.VIDEO_H264) }
+                renderers.audioWarmup = DecoderWarmup().apply { start(MimeTypes.AUDIO_AAC) }
+                buildPlayer(context.applicationContext, renderers)
+            }
             val finished = CompletableDeferred<Unit>()
             constructionFinished = finished
             warming = task
@@ -105,7 +114,7 @@ internal class ExoPlayerEngine(
             return HttpPageCache(URL(uri.toString()), agent, referer, progressiveReadAhead = true)
         }
         @OptIn(androidx.media3.common.util.ExperimentalApi::class)
-        private fun buildPlayer(context: Context): BuiltPlayer {
+        private fun buildPlayer(context: Context, renderers: PlaybackRenderers = PlaybackRenderers(context)): BuiltPlayer {
             val loadControl = object : DefaultLoadControl(
                 DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
                 1_000, 1_000, 25_000, 25_000, 16, 16, 32, 32,
@@ -135,9 +144,10 @@ internal class ExoPlayerEngine(
                 private val scratchPeriod = androidx.media3.common.Timeline.Period()
             }
             val meter = PlaybackBandwidthMeter(context)
-            val renderers = PlaybackRenderers(context)
             val player = ExoPlayer.Builder(context, renderers)
                 .setBandwidthMeter(meter)
+                .setUseLazyPreparation(false)
+                .setUsePlatformDiagnostics(false)
                 .setLooper(Looper.getMainLooper())
                 .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -153,8 +163,20 @@ internal class ExoPlayerEngine(
     private object CachedMedia
 
     private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
+        init {
+            setMediaCodecSelector(DecoderWarmup.selector)
+            setEnableDecoderFallback(true)
+        }
+
         @Volatile var videoWarmup: DecoderWarmup? = null
         @Volatile var audioWarmup: DecoderWarmup? = null
+
+        // Our flat SurfaceView has no camera-motion or timed metadata consumer.
+        override fun buildCameraMotionRenderers(context: Context, extensionRendererMode: Int, out: ArrayList<Renderer>) = Unit
+        override fun buildMetadataRenderers(
+            context: Context, output: MetadataOutput, outputLooper: Looper, extensionRendererMode: Int,
+            out: ArrayList<Renderer>
+        ) = Unit
 
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val defaultFactory = super.getCodecAdapterFactory()
@@ -168,35 +190,36 @@ internal class ExoPlayerEngine(
                     }
                 }
                 val format = config.mediaFormat
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && config.surface != null &&
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || config.surface == null ||
+                    !config.codecInfo.hardwareAccelerated
+                ) return@Factory factory.createAdapter(config)
+
+                val lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     config.codecInfo.capabilities?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) == true
-                ) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && config.surface != null &&
-                    config.codecInfo.hardwareAccelerated && !format.containsKey(MediaFormat.KEY_OPERATING_RATE)
-                ) {
-                    val width = config.format.width
-                    val height = config.format.height
-                    val caps = config.codecInfo.capabilities?.videoCapabilities
-                    if (width > 0 && height > 0 && caps?.isSizeSupported(width, height) == true) {
-                        val rate = caps.getSupportedFrameRatesFor(width, height).upper.coerceAtMost(120.0)
-                        if (rate > config.format.frameRate.coerceAtLeast(0f)) {
-                            format.setFloat(MediaFormat.KEY_OPERATING_RATE, rate.toFloat())
-                            try {
-                                return@Factory factory.createAdapter(config)
-                            } catch (_: IllegalArgumentException) {
-                                format.removeKey(MediaFormat.KEY_OPERATING_RATE)
-                            } catch (_: android.media.MediaCodec.CodecException) {
-                                format.removeKey(MediaFormat.KEY_OPERATING_RATE)
-                            }
-                        }
-                    }
+                if (lowLatency) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                val width = config.format.width
+                val height = config.format.height
+                val caps = config.codecInfo.capabilities?.videoCapabilities
+                val rate = if (width > 0 && height > 0 && caps?.isSizeSupported(width, height) == true)
+                    caps.getSupportedFrameRatesFor(width, height).upper.coerceAtMost(120.0).toFloat() else 0f
+                val raiseRate = !format.containsKey(MediaFormat.KEY_OPERATING_RATE) && rate > maxOf(0f, config.format.frameRate)
+                if (raiseRate) format.setFloat(MediaFormat.KEY_OPERATING_RATE, rate)
+                if (!lowLatency && !raiseRate) return@Factory factory.createAdapter(config)
+                try {
+                    return@Factory factory.createAdapter(config)
+                } catch (error: RuntimeException) {
+                    if (error !is IllegalArgumentException && error !is android.media.MediaCodec.CodecException) throw error
+                    Log.w("JJExoPlayback", "Decoder rejected latency hints", error)
                 }
+                if (lowLatency) format.removeKey(MediaFormat.KEY_LOW_LATENCY)
+                if (raiseRate) format.removeKey(MediaFormat.KEY_OPERATING_RATE)
                 factory.createAdapter(config)
             }
         }
 
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enablePlaybackParams: Boolean): AudioSink {
             val provider = SeekAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
+                .setAudioOffloadSupportProvider { _, _ -> AudioOffloadSupport.DEFAULT_UNSUPPORTED }
                 .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
                     .setMinPcmBufferDurationUs(20_000)
                     .setMaxPcmBufferDurationUs(60_000)
@@ -250,6 +273,7 @@ internal class ExoPlayerEngine(
     private var discoveredSidecars: Sidecars? = null
     private var fallback: ((DecoderMode, (PlayerEngine) -> Unit) -> Unit)? = null
     private var anchorMs: Long? = null
+    private var swipeOriginMs: Long? = null
     private var lastTarget: Long? = null
     private var lastInputMs = 0L
     private var lastStep = 0L
@@ -259,6 +283,7 @@ internal class ExoPlayerEngine(
     private data class ScrubFrame(val positionMs: Long, val releaseMs: Long)
     @Volatile private var scrubFrame: ScrubFrame? = null
     private var previewLatencyMs = 48L
+    private var measuredPresentation = false
     private var volumePercent = 100
     private var resumeOnForeground = false
     private var resumeAfterScrub = false
@@ -396,8 +421,9 @@ internal class ExoPlayerEngine(
         cache = pages
         val source = if (pages == null) DefaultDataSource.Factory(context, http)
             else DataSource.Factory { CachedVideoDataSource(pages) }
-        val videoWarmup = DecoderWarmup()
-        val audioWarmup = DecoderWarmup()
+        Log.d("JJStartup", "Opening media")
+        val videoWarmup = built.renderers.videoWarmup ?: DecoderWarmup()
+        val audioWarmup = built.renderers.audioWarmup ?: DecoderWarmup()
         built.renderers.videoWarmup = videoWarmup
         built.renderers.audioWarmup = audioWarmup
         keyframes = if (extension in setOf("mp4", "m4v", "mov")) {
@@ -422,7 +448,7 @@ internal class ExoPlayerEngine(
         val item = MediaItem.Builder().setUri(uri).setTag(if (pages != null) CachedMedia else null).build()
         val media = if (extension in setOf("mp4", "m4v", "mov", "mkv", "webm")) {
             ProgressiveMediaSource.Factory(source, keyframes)
-                .setContinueLoadingCheckIntervalBytes(64 * 1024)
+                .setContinueLoadingCheckIntervalBytes(512 * 1024)
                 .createMediaSource(item)
         } else {
             built.meter.enableEstimates()
@@ -517,8 +543,9 @@ internal class ExoPlayerEngine(
         player.setSeekParameters(if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
-    fun beginScrub() {
+    fun beginScrub(fromBar: Boolean) {
         endScrub()
+        if (!fromBar) swipeOriginMs = currentPositionMs()
         resumeAfterScrub = player.playWhenReady
     }
 
@@ -539,7 +566,8 @@ internal class ExoPlayerEngine(
         val anchor = anchorMs
         val presented = shown != null && anchor != null && shown.releaseMs >= submittedAtMs &&
             abs(shown.positionMs - anchor) <= 250
-        if (presented && shown != null) {
+        if (presented && !measuredPresentation) {
+            measuredPresentation = true
             val sample = (shown.releaseMs - submittedAtMs).coerceIn(16, 96)
             previewLatencyMs = (previewLatencyMs + sample) / 2
         }
@@ -548,12 +576,16 @@ internal class ExoPlayerEngine(
         val nearest = keyframes.nearestMs(predicted)
         val sync = nearest?.takeIf { snap || (!precise && abs(it - predicted) <= 3_000) }
         val next = sync ?: target
-        val ready = !dragging || commit || presented ||
-            (shown == null && decoderReadyCount() != submittedGeneration) || now - submittedAtMs >= 96
-        if (ready && next != anchorMs) {
+        val ready = anchor == null || !dragging || commit || presented ||
+            (shown == null && decoderReadyCount() != submittedGeneration) ||
+            now - submittedAtMs >= (previewLatencyMs * 2).coerceIn(64, 128)
+        val keepCurrentFrame = !precise && !snap && !commit && anchor == null &&
+            swipeOriginMs?.let { abs(target - it) < abs(target - next) } == true
+        if (ready && next != anchor && !keepCurrentFrame) {
             seekTo(next, fast = !precise && (sync != null || nearest == null))
             anchorMs = next
             submittedAtMs = now
+            measuredPresentation = false
             submittedGeneration = decoderReadyCount()
         }
         lastTarget = target
@@ -570,6 +602,7 @@ internal class ExoPlayerEngine(
         }
         dragging = false
         anchorMs = null
+        swipeOriginMs = null
         lastTarget = null
         lastStep = 0L
         scrubFrame = null

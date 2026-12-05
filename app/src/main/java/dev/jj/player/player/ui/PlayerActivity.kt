@@ -1329,7 +1329,7 @@ private fun PlayerGestureScreen(
 
     fun startSeekPreview(fromBar: Boolean = false) {
         if (engine is ExoPlayerEngine) {
-            engine.beginScrub()
+            engine.beginScrub(fromBar)
             return
         }
         val video = latestState.videoMeta
