@@ -24,6 +24,13 @@ enum class EndBehavior(val label: String) {
 }
 
 @Serializable
+enum class AppThemeMode(val label: String) {
+    DARK("어두운 테마"),
+    LIGHT("밝은 테마"),
+    SYSTEM("시스템 설정")
+}
+
+@Serializable
 data class AppSettings(
     // Decoder
     val defaultDecoderMode: String = DecoderMode.AUTO.name,
@@ -84,7 +91,10 @@ data class AppSettings(
     val networkCachingMs: Int = 1500, // 200..10000
     val userAgent: String = "",
     val extraLibVlcOptions: String = "",
-    val verboseLogs: Boolean = false
+    val verboseLogs: Boolean = false,
+
+    // Appearance
+    val appTheme: AppThemeMode = AppThemeMode.DARK
 ) {
     fun sanitized(): AppSettings = copy(
         defaultDecoderMode = DecoderMode.fromNameOrDefault(defaultDecoderMode).name,

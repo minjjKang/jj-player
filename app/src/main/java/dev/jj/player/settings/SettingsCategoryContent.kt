@@ -2,11 +2,12 @@ package dev.jj.player.settings
 
 import android.graphics.Typeface
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -22,6 +23,9 @@ import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.subtitle.SubtitleFont
+import dev.jj.player.ui.theme.JJDarkColors
+import dev.jj.player.ui.theme.JJSecondaryButton
+import dev.jj.player.ui.theme.JJTheme
 
 @Composable
 internal fun DecoderSettingsContent(
@@ -186,6 +190,8 @@ internal fun SubtitleSettingsContent(
     val previewFont = remember(fontFile) {
         fontFile?.let { Typeface.Builder(it).build() }?.let { FontFamily(it) }
     }
+    val colors = JJTheme.colors
+    val previewShape = RoundedCornerShape(8.dp)
     ClickableSettingRow(
         title = stringResource(R.string.subtitle_color),
         summary = settingsSubtitleColorLabel(settings.subtitleColor),
@@ -197,7 +203,10 @@ internal fun SubtitleSettingsContent(
         onClick = onImportFont
     )
     if (settings.subtitleFontKey.isNotEmpty()) {
-        TextButton(onClick = { onUpdate { it.copy(subtitleFontKey = "", subtitleFontFamily = "") } }) {
+        JJSecondaryButton(
+            onClick = { onUpdate { it.copy(subtitleFontKey = "", subtitleFontFamily = "") } },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
             Text(stringResource(R.string.subtitle_font_default))
         }
     }
@@ -205,11 +214,17 @@ internal fun SubtitleSettingsContent(
         text = stringResource(R.string.subtitle_sample),
         fontFamily = previewFont,
         color = Color(settings.subtitleColor or 0xff000000.toInt()),
-        modifier = Modifier.fillMaxWidth().background(Color.Black).padding(16.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .background(JJDarkColors.canvas, previewShape)
+            .border(1.dp, colors.cardBorder, previewShape)
+            .padding(16.dp)
     )
     Text(
         stringResource(R.string.subtitle_style_scope),
         style = MaterialTheme.typography.bodySmall,
+        color = colors.textSecondary,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
     )
     ClickableSettingRow(
@@ -262,6 +277,11 @@ internal fun PlaybackSettingsContent(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit
 ) {
+    ClickableSettingRow(
+        title = stringResource(R.string.app_theme),
+        summary = settings.appTheme.label,
+        onClick = { onChoice(ActiveChoiceDialog.APP_THEME) }
+    )
     ClickableSettingRow(
         title = "이어서 보기 동작",
         summary = settings.resumeMode.label,

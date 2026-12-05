@@ -32,8 +32,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,6 +44,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,11 +54,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
@@ -69,19 +72,13 @@ import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -96,9 +93,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -152,6 +151,19 @@ import dev.jj.player.player.service.PlaybackService
 import dev.jj.player.subtitle.PreparedSubtitle
 import dev.jj.player.subtitle.SubtitlePreprocessor
 import dev.jj.player.subtitle.SubtitleResolver
+import dev.jj.player.ui.theme.JJAlertDialog
+import dev.jj.player.ui.theme.JJChoiceRow
+import dev.jj.player.ui.theme.JJChip
+import dev.jj.player.ui.theme.JJHorizontalDivider
+import dev.jj.player.ui.theme.JJPlayerTheme
+import dev.jj.player.ui.theme.JJPrimaryButton
+import dev.jj.player.ui.theme.JJSecondaryButton
+import dev.jj.player.ui.theme.JJSectionHeader
+import dev.jj.player.ui.theme.JJShapes
+import dev.jj.player.ui.theme.JJTabularStyle
+import dev.jj.player.ui.theme.JJTheme
+import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
+import dev.jj.player.ui.theme.jjOverlayPanel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -344,7 +356,7 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            JJPlayerTheme(themeMode = currentSettings.appTheme) {
                 PlayerGestureScreen(
                     state = playerState,
                     request = currentRequest,
@@ -1029,6 +1041,7 @@ private fun PlayerGestureScreen(
     val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
+    val colors = JJTheme.colors
 
     var overlayVisible by remember { mutableStateOf(true) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
@@ -1480,75 +1493,104 @@ private fun PlayerGestureScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (showControls) {
+                    val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
+                    val controlSize = Modifier.size(40.dp)
                     Row(
                         modifier = Modifier
+                            .widthIn(max = 860.dp)
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .jjOverlayPanel(colors)
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { overlayInteractionTick++; onBack() }) {
+                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; onBack() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = stringResource(R.string.back),
-                                tint = Color.White
+                                tint = colors.textPrimary
                             )
                         }
                         Text(
                             text = state.title,
-                            color = Color.White,
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .clickable { overlayInteractionTick++; showDecoderDialog = true }
+                            onClick = { overlayInteractionTick++; showDecoderDialog = true },
+                            color = colors.accentSubtle,
+                            contentColor = colors.accent,
+                            shape = JJShapes.small,
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         ) {
                             Text(
                                 text = state.requestedDecoderMode.label,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        IconButton(onClick = { overlayInteractionTick++; showSpuDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Subtitles,
-                                contentDescription = stringResource(R.string.subtitles),
-                                tint = Color.White
-                            )
+                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showSpuDialog = true }) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    imageVector = Icons.Filled.Subtitles,
+                                    contentDescription = stringResource(R.string.subtitles),
+                                    tint = if (subtitleActive) colors.accent else colors.textPrimary
+                                )
+                                if (subtitleActive) {
+                                    Box(Modifier.align(Alignment.BottomCenter).size(8.dp, 2.dp).background(colors.accent, CircleShape))
+                                }
+                            }
                         }
-                        IconButton(onClick = { overlayInteractionTick++; showAudioDialog = true }) {
+                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showAudioDialog = true }) {
                             Icon(
                                 imageVector = Icons.Filled.Audiotrack,
                                 contentDescription = stringResource(R.string.audio),
-                                tint = Color.White
+                                tint = colors.textPrimary
                             )
                         }
-                        IconButton(onClick = { overlayInteractionTick++; showInfoDialog = true }) {
+                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showInfoDialog = true }) {
                             Icon(
                                 imageVector = Icons.Filled.Info,
                                 contentDescription = stringResource(R.string.media_info),
-                                tint = Color.White
+                                tint = colors.textPrimary
                             )
                         }
-                        IconButton(onClick = { overlayInteractionTick++; showToolsDialog = true }) {
+                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showToolsDialog = true }) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
                                 contentDescription = stringResource(R.string.more_options),
-                                tint = Color.White
+                                tint = colors.textPrimary
                             )
                         }
                     }
                 }
                 Spacer(Modifier.weight(1f))
+
+                val bottomInfoMsg = if (isScrubbing && scrubPrecision != PrecisionLevel.NORMAL) {
+                    scrubPrecision.label
+                } else {
+                    transientInfoMsg
+                }
+                if (!inPipMode && bottomInfoMsg != null) {
+                    val pillShape = RoundedCornerShape(8.dp)
+                    Text(
+                        text = bottomInfoMsg,
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .padding(bottom = if (showSeekBar) 8.dp else 64.dp)
+                            .background(colors.tooltipBg, pillShape)
+                            .border(1.dp, colors.flyoutBorder, pillShape)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
 
                 BottomSeekBarContainer(
                     visible = showSeekBar,
@@ -1558,6 +1600,7 @@ private fun PlayerGestureScreen(
                     durationMs = state.durationMs,
                     isPlaying = state.isPlaying,
                     bufferingPct = state.bufferingPct,
+                    playbackRate = state.playbackRate,
                     showRemainingTime = showRemainingTime,
                     isScrubbing = isScrubbing,
                     activeSeekHud = activeSeekHud,
@@ -1599,6 +1642,7 @@ private fun PlayerGestureScreen(
                     }
                 ) {
                     if (showControls) {
+                        JJHorizontalDivider()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1608,28 +1652,28 @@ private fun PlayerGestureScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Lock,
                                     contentDescription = stringResource(R.string.lock_screen),
-                                    tint = Color.White
+                                    tint = colors.textPrimary
                                 )
                             }
                             IconButton(onClick = { overlayInteractionTick++; onEnterPip() }) {
                                 Icon(
                                     imageVector = Icons.Filled.PictureInPictureAlt,
                                     contentDescription = stringResource(R.string.pip_mode),
-                                    tint = Color.White
+                                    tint = colors.textPrimary
                                 )
                             }
                             IconButton(onClick = { overlayInteractionTick++; onCycleAspect() }) {
                                 Icon(
                                     imageVector = Icons.Filled.AspectRatio,
                                     contentDescription = stringResource(R.string.aspect_ratio),
-                                    tint = Color.White
+                                    tint = colors.textPrimary
                                 )
                             }
                             IconButton(onClick = { overlayInteractionTick++; onToggleRotation() }) {
                                 Icon(
                                     imageVector = Icons.Filled.ScreenRotation,
                                     contentDescription = stringResource(R.string.orientation_mode),
-                                    tint = Color.White
+                                    tint = colors.textPrimary
                                 )
                             }
                         }
@@ -1653,14 +1697,15 @@ private fun PlayerGestureScreen(
                             }
                         },
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier.size(52.dp)
+                        color = colors.overlaySurface,
+                        border = BorderStroke(1.dp, colors.flyoutBorder),
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.SkipPrevious,
                                 contentDescription = stringResource(R.string.previous_video),
-                                tint = Color.White,
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
@@ -1669,15 +1714,16 @@ private fun PlayerGestureScreen(
                     Surface(
                         onClick = { overlayInteractionTick++; onTogglePlayPause() },
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.6f),
-                        modifier = Modifier.size(68.dp)
+                        color = colors.accent,
+                        border = BorderStroke(1.dp, colors.controlBorder),
+                        modifier = Modifier.size(64.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
-                                tint = Color.White,
-                                modifier = Modifier.size(38.dp)
+                                tint = colors.onAccent,
+                                modifier = Modifier.size(34.dp)
                             )
                         }
                     }
@@ -1686,42 +1732,20 @@ private fun PlayerGestureScreen(
                         onClick = { overlayInteractionTick++; onNextVideo() },
                         enabled = hasNext,
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier.size(52.dp)
+                        color = colors.overlaySurface,
+                        border = BorderStroke(1.dp, colors.flyoutBorder),
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.SkipNext,
                                 contentDescription = stringResource(R.string.next_video),
-                                tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                                tint = if (hasNext) colors.textPrimary else colors.textDisabled,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
                     }
                 }
-            }
-        }
-
-        val bottomInfoMsg = if (isScrubbing && scrubPrecision != PrecisionLevel.NORMAL) {
-            scrubPrecision.label
-        } else {
-            transientInfoMsg
-        }
-        if (!inPipMode && bottomInfoMsg != null) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .safeDrawingPadding()
-                    .padding(bottom = if (overlayVisible) 118.dp else 72.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text(
-                    text = bottomInfoMsg,
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
             }
         }
 
@@ -1777,7 +1801,7 @@ private fun PlayerGestureScreen(
     if (showTimeDialog && canJump) {
         var input by remember { mutableStateOf("") }
         val targetMs = parsePlaybackTime(input, state.durationMs)
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = { showTimeDialog = false },
             title = { Text(stringResource(R.string.jump_time)) },
             text = {
@@ -1786,17 +1810,20 @@ private fun PlayerGestureScreen(
                     onValueChange = { input = it },
                     singleLine = true,
                     label = { Text(stringResource(R.string.jump_time_format)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = JJShapes.small,
+                    colors = jjOutlinedTextFieldColors(),
                     isError = input.isNotEmpty() && targetMs == null,
                     supportingText = { if (input.isNotEmpty() && targetMs == null) Text(stringResource(R.string.jump_time_invalid)) }
                 )
             },
             confirmButton = {
-                TextButton(enabled = targetMs != null, onClick = {
+                JJPrimaryButton(enabled = targetMs != null, onClick = {
                     targetMs?.let { seekTo(it) }
                     showTimeDialog = false
                 }) { Text(stringResource(R.string.jump_time_apply)) }
             },
-            dismissButton = { TextButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
+            dismissButton = { JJSecondaryButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
         )
     }
 
@@ -1820,7 +1847,7 @@ private fun PlayerGestureScreen(
     }
 
     if (showInfoDialog) {
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = { showInfoDialog = false },
             title = { Text(stringResource(R.string.media_info)) },
             text = {
@@ -1898,13 +1925,12 @@ private fun PlayerGestureScreen(
                         appendLine("외부 자막: $subSummary")
                         appendLine("최근 fast-seek: ${if (state.fastSeekLatencyMs >= 0) "${state.fastSeekLatencyMs}ms" else "측정 전"}")
                     },
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle)
                 )
             },
             confirmButton = {
-                TextButton(onClick = { showInfoDialog = false }) {
+                JJPrimaryButton(onClick = { showInfoDialog = false }) {
                     Text(stringResource(R.string.close))
                 }
             }
@@ -1912,19 +1938,19 @@ private fun PlayerGestureScreen(
     }
 
     if (showPipPrompt) {
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = onDismissPipPrompt,
             title = { Text("PiP 모드 사용") },
             text = {
                 Text("재생 중 PiP(화면 속 화면) 모드를 사용하시겠습니까?\n선택은 저장되며 설정에서 언제든 변경할 수 있습니다.")
             },
             confirmButton = {
-                TextButton(onClick = { onRespondPipPrompt(true) }) {
+                JJPrimaryButton(onClick = { onRespondPipPrompt(true) }) {
                     Text("사용")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { onRespondPipPrompt(false) }) {
+                JJSecondaryButton(onClick = { onRespondPipPrompt(false) }) {
                     Text("사용 안 함")
                 }
             }
@@ -1932,19 +1958,22 @@ private fun PlayerGestureScreen(
     }
 
     resumePrompt?.let { prompt ->
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = { onResumeChoice(false) },
             title = { Text(stringResource(R.string.resume_dialog_title)) },
             text = {
-                Text("${prompt.savedState.title}\n마지막 위치: ${formatDuration(prompt.savedState.positionMs)}")
+                Text(
+                    "${prompt.savedState.title}\n마지막 위치: ${formatDuration(prompt.savedState.positionMs)}",
+                    style = MaterialTheme.typography.bodyMedium.merge(JJTabularStyle)
+                )
             },
             confirmButton = {
-                TextButton(onClick = { onResumeChoice(true) }) {
+                JJPrimaryButton(onClick = { onResumeChoice(true) }) {
                     Text("${stringResource(R.string.resume_from_position)} (${formatDuration(prompt.savedState.positionMs)})")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { onResumeChoice(false) }) {
+                JJSecondaryButton(onClick = { onResumeChoice(false) }) {
                     Text(stringResource(R.string.start_from_beginning))
                 }
             }
@@ -1952,17 +1981,17 @@ private fun PlayerGestureScreen(
     }
 
     state.errorMessage?.let { msg ->
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = onDismissError,
             title = { Text(stringResource(R.string.playback_error_title)) },
             text = { Text(msg) },
             confirmButton = {
-                TextButton(onClick = onDismissError) {
+                JJPrimaryButton(onClick = onDismissError) {
                     Text(stringResource(R.string.close))
                 }
             },
             dismissButton = {
-                TextButton(onClick = onRetryPlayback) {
+                JJSecondaryButton(onClick = onRetryPlayback) {
                     Text("다시 시도")
                 }
             }
@@ -1989,37 +2018,30 @@ private fun DecoderPickerDialog(
         DecoderMode.HW_DECODE_ONLY to stringResource(R.string.decoder_hw_desc),
         DecoderMode.SW to stringResource(R.string.decoder_sw_desc)
     )
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.decoder_select_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 DecoderMode.entries.forEach { mode ->
-                    val marker = if (mode == selectedMode) "● " else "○ "
-                    TextButton(
-                        onClick = { onSelect(mode) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text("$marker${mode.label}", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = descriptions[mode].orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    JJChoiceRow(
+                        selected = mode == selectedMode,
+                        label = mode.label,
+                        subtitle = descriptions.getValue(mode),
+                        onClick = { onSelect(mode) }
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JJPrimaryButton(onClick = onDismiss) {
                 Text(stringResource(R.string.close))
             }
         }
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubtitleControlDialog(
     tracks: List<TrackInfo>,
@@ -2034,73 +2056,50 @@ private fun SubtitleControlDialog(
     val activeSmi = preparedSubtitles.firstOrNull { it.smiClasses.size > 1 }
     val delayMs = spuDelayUs / 1000L
 
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.subtitles)) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 preparedSubtitles.firstOrNull()?.let { prep ->
                     Text(
                         text = "${prep.displayName} (${prep.detectedCharset ?: "raw"})",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = JJTheme.colors.textSecondary
                     )
                 }
 
                 if (tracks.isEmpty()) {
                     Text(stringResource(R.string.no_tracks))
                 } else {
-                    tracks.forEach { track ->
-                        val marker = if (track.isSelected) "● " else "○ "
-                        TextButton(
-                            onClick = { onSelectTrack(track.id) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "$marker${track.name}",
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                    Column(modifier = Modifier.selectableGroup()) {
+                        tracks.forEach { track ->
+                            JJChoiceRow(selected = track.isSelected, label = track.name, onClick = { onSelectTrack(track.id) })
                         }
                     }
                 }
 
                 if (activeSmi != null) {
-                    HorizontalDivider()
-                    Text(
-                        text = stringResource(R.string.smi_language_label),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JJHorizontalDivider()
+                    JJSectionHeader(stringResource(R.string.smi_language_label))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         activeSmi.smiClasses.forEach { cls ->
-                            FilterChip(
+                            JJChip(
                                 selected = cls == activeSmi.selectedSmiClass,
                                 onClick = { onSelectSmiClass(cls) },
-                                label = { Text(cls) }
+                                label = cls
                             )
                         }
                     }
                 }
 
-                HorizontalDivider()
-                Text(
-                    text = "${stringResource(R.string.subtitle_sync_label)}: ${if (delayMs > 0) "+$delayMs" else "$delayMs"}ms",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs - 500_000L) }) { Text("-0.5s") }
-                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs - 50_000L) }) { Text("-50ms") }
-                    TextButton(onClick = { onAdjustDelayUs(0L) }) { Text(stringResource(R.string.subtitle_sync_reset)) }
-                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs + 50_000L) }) { Text("+50ms") }
-                    TextButton(onClick = { onAdjustDelayUs(spuDelayUs + 500_000L) }) { Text("+0.5s") }
-                }
+                JJHorizontalDivider()
+                JJSectionHeader("${stringResource(R.string.subtitle_sync_label)}: ${if (delayMs > 0) "+$delayMs" else "$delayMs"}ms")
+                PlayerDelayButtons(spuDelayUs, onAdjustDelayUs)
 
-                OutlinedButton(
+                JJSecondaryButton(
                     onClick = onOpenExternal,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -2109,7 +2108,7 @@ private fun SubtitleControlDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JJPrimaryButton(onClick = onDismiss) {
                 Text(stringResource(R.string.close))
             }
         }
@@ -2123,31 +2122,22 @@ private fun TrackPickerDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             if (tracks.isEmpty()) {
                 Text(stringResource(R.string.no_tracks))
             } else {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Column(modifier = Modifier.selectableGroup()) {
                     tracks.forEach { track ->
-                        val marker = if (track.isSelected) "● " else "○ "
-                        TextButton(
-                            onClick = { onSelect(track.id) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "$marker${track.name}",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+                        JJChoiceRow(selected = track.isSelected, label = track.name, onClick = { onSelect(track.id) })
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JJPrimaryButton(onClick = onDismiss) {
                 Text(stringResource(R.string.close))
             }
         }
@@ -2167,7 +2157,7 @@ private fun VlcDialogOverlay(
             var password by remember(activeDialog) { mutableStateOf("") }
             var store by remember(activeDialog) { mutableStateOf(false) }
 
-            AlertDialog(
+            JJAlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(activeDialog.title) },
                 text = {
@@ -2179,13 +2169,19 @@ private fun VlcDialogOverlay(
                             value = username,
                             onValueChange = { username = it },
                             label = { Text(stringResource(R.string.username)) },
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = JJShapes.small,
+                            colors = jjOutlinedTextFieldColors()
                         )
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
                             label = { Text(stringResource(R.string.password)) },
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = JJShapes.small,
+                            colors = jjOutlinedTextFieldColors()
                         )
                         if (activeDialog.askStore) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2196,12 +2192,12 @@ private fun VlcDialogOverlay(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { onSubmitLogin(username, password, store) }) {
+                    JJPrimaryButton(onClick = { onSubmitLogin(username, password, store) }) {
                         Text(stringResource(R.string.confirm))
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) {
+                    JJSecondaryButton(onClick = onDismiss) {
                         Text(stringResource(R.string.cancel))
                     }
                 }
@@ -2209,22 +2205,20 @@ private fun VlcDialogOverlay(
         }
 
         is ActiveVlcDialog.Question -> {
-            AlertDialog(
+            JJAlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(activeDialog.title) },
                 text = { Text(activeDialog.text) },
                 confirmButton = {
-                    Row {
-                        activeDialog.action1Text?.let { label ->
-                            TextButton(onClick = { onPostQuestionAction(1) }) { Text(label) }
-                        }
-                        activeDialog.action2Text?.let { label ->
-                            TextButton(onClick = { onPostQuestionAction(2) }) { Text(label) }
-                        }
+                    activeDialog.action1Text?.let { label ->
+                        JJPrimaryButton(onClick = { onPostQuestionAction(1) }) { Text(label) }
+                    }
+                    activeDialog.action2Text?.let { label ->
+                        JJSecondaryButton(onClick = { onPostQuestionAction(2) }) { Text(label) }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) {
+                    JJSecondaryButton(onClick = onDismiss) {
                         Text(activeDialog.cancelText ?: stringResource(R.string.cancel))
                     }
                 }
@@ -2232,12 +2226,12 @@ private fun VlcDialogOverlay(
         }
 
         is ActiveVlcDialog.Error -> {
-            AlertDialog(
+            JJAlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(activeDialog.title) },
                 text = { Text(activeDialog.text) },
                 confirmButton = {
-                    TextButton(onClick = onDismiss) {
+                    JJPrimaryButton(onClick = onDismiss) {
                         Text(stringResource(R.string.close))
                     }
                 }
@@ -2248,6 +2242,7 @@ private fun VlcDialogOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BottomSeekBarContainer(
     visible: Boolean,
@@ -2257,6 +2252,7 @@ private fun BottomSeekBarContainer(
     durationMs: Long,
     isPlaying: Boolean,
     bufferingPct: Float,
+    playbackRate: Float,
     showRemainingTime: Boolean,
     isScrubbing: Boolean,
     activeSeekHud: GestureHudState.Seek?,
@@ -2272,15 +2268,12 @@ private fun BottomSeekBarContainer(
     onScrubCancel: () -> Unit,
     utilityContent: @Composable () -> Unit
 ) {
-    val background = if (visible) {
-        Modifier.background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-    } else {
-        Modifier
-    }
+    val colors = JJTheme.colors
     Column(
         modifier = Modifier
+            .widthIn(max = 860.dp)
             .fillMaxWidth()
-            .then(background)
+            .then(if (visible) Modifier.jjOverlayPanel(colors) else Modifier)
             .padding(horizontal = 12.dp, vertical = if (visible) 8.dp else 0.dp)
             .onSizeChanged { onTrackWidthChanged(it.width) }
     ) {
@@ -2290,20 +2283,21 @@ private fun BottomSeekBarContainer(
             positionMs = displayPosMs,
             durationMs = durationMs,
             canScrub = canScrub,
-            isScrubbing = isScrubbing,
+            isSeeking = isScrubbing || activeSeekHud != null,
             onScrubStart = onScrubStart,
             onScrubMove = onScrubMove,
             onScrubFinish = onScrubFinish,
             onScrubCancel = onScrubCancel
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val rightTimeText = if (showRemainingTime && durationMs > 0L) {
@@ -2313,16 +2307,14 @@ private fun BottomSeekBarContainer(
                 }
                 Text(
                     text = formatDuration(displayPosMs),
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle),
                     modifier = Modifier.clickable(enabled = canJump, onClickLabel = stringResource(R.string.jump_time), onClick = onJump)
                 )
                 Text(
                     text = "/ $rightTimeText",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle),
                     modifier = Modifier.clickable(onClick = onToggleRemainingTime)
                 )
                 if (activeSeekHud != null) {
@@ -2330,44 +2322,27 @@ private fun BottomSeekBarContainer(
                     val sign = if (deltaMs >= 0L) "+" else "-"
                     Text(
                         text = "($sign${formatDuration(abs(deltaMs))})",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace
+                        color = colors.seeking,
+                        style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle)
                     )
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (abStartMs != null) {
-                    val abLabel = if (abEndMs != null) {
-                        "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
-                    } else {
-                        "A ${formatDuration(abStartMs)}~"
-                    }
-                    Text(
-                        text = abLabel,
-                        color = Color.Cyan,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace
-                    )
+            if (abStartMs != null) {
+                val abLabel = if (abEndMs != null) {
+                    "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
+                } else {
+                    "A ${formatDuration(abStartMs)}~"
                 }
-                if (sleepTimerRemainingSec != null) {
-                    val mins = (sleepTimerRemainingSec + 59) / 60
-                    Text(
-                        text = "${mins}분",
-                        color = Color(0xFFFFD54F),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-                if (bufferingPct < 100f && !isPlaying) {
-                    Text(
-                        text = "버퍼링 ${bufferingPct.toInt()}%",
-                        color = Color.Yellow,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+                PlayerStatusPill(abLabel)
+            }
+            if (sleepTimerRemainingSec != null) {
+                PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, (sleepTimerRemainingSec + 59) / 60))
+            }
+            if (playbackRate != 1f) {
+                PlayerStatusPill(stringResource(R.string.playback_rate_value, playbackRate))
+            }
+            if (bufferingPct < 100f && !isPlaying) {
+                PlayerStatusPill(stringResource(R.string.buffering_percent, bufferingPct.toInt()))
             }
         }
 
@@ -2376,11 +2351,22 @@ private fun BottomSeekBarContainer(
 }
 
 @Composable
+private fun PlayerStatusPill(label: String) {
+    val colors = JJTheme.colors
+    Text(
+        text = label,
+        color = colors.accent,
+        style = MaterialTheme.typography.labelSmall.merge(JJTabularStyle),
+        modifier = Modifier.background(colors.accentSubtle, JJShapes.small).padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
 private fun PrecisionSeekBar(
     positionMs: Long,
     durationMs: Long,
     canScrub: Boolean,
-    isScrubbing: Boolean,
+    isSeeking: Boolean,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
@@ -2394,8 +2380,9 @@ private fun PrecisionSeekBar(
     val latestOnFinish by rememberUpdatedState(onScrubFinish)
     val latestOnCancel by rememberUpdatedState(onScrubCancel)
 
-    val activeColor = MaterialTheme.colorScheme.primary
-    val trackBgColor = Color.White.copy(alpha = 0.3f)
+    val colors = JJTheme.colors
+    val activeColor = if (isSeeking) colors.seeking else colors.accent
+    val trackBgColor = if (canScrub || isSeeking) colors.trackBg else colors.trackDisabled
     val fraction = if (durationMs > 0L) {
         (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -2448,27 +2435,23 @@ private fun PrecisionSeekBar(
     ) {
         val centerY = size.height * 0.5f
         val thumbX = size.width * fraction
-        val trackHeightPx = 4.dp.toPx()
-        val thumbRadiusPx = (if (isScrubbing) 10.dp else 7.dp).toPx()
+        val trackHeightPx = 6.dp.toPx()
+        val corner = CornerRadius(trackHeightPx / 2f)
+        val thumbRadiusPx = (if (isSeeking) 9.dp else 7.dp).toPx()
+        val trackTop = Offset(0f, centerY - trackHeightPx / 2f)
+        val thumbCenter = Offset(thumbX, centerY)
+        val borderWidth = 1.dp.toPx()
 
-        drawLine(
-            color = trackBgColor,
-            start = Offset(0f, centerY),
-            end = Offset(size.width, centerY),
-            strokeWidth = trackHeightPx,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = activeColor,
-            start = Offset(0f, centerY),
-            end = Offset(thumbX, centerY),
-            strokeWidth = trackHeightPx,
-            cap = StrokeCap.Round
-        )
+        drawRoundRect(trackBgColor, trackTop, Size(size.width, trackHeightPx), corner)
+        if (thumbX > 0f) {
+            drawRoundRect(activeColor, trackTop, Size(thumbX, trackHeightPx), corner)
+        }
+        drawCircle(activeColor, radius = thumbRadiusPx, center = thumbCenter)
         drawCircle(
-            color = activeColor,
-            radius = thumbRadiusPx,
-            center = Offset(thumbX, centerY)
+            color = colors.thumbBorder,
+            radius = thumbRadiusPx - borderWidth / 2f,
+            center = thumbCenter,
+            style = Stroke(borderWidth)
         )
     }
 }

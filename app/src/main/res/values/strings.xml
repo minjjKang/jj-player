@@ -149,4 +149,14 @@
     <string name="subtitle_style_scope">글자색은 텍스트 자막에, 가져온 글꼴은 외부 SRT·SMI에 다음 재생부터 적용됩니다. 원본 ASS 스타일과 이미지 자막은 그대로 표시됩니다.</string>
     <string name="fast_scrub_playback">키프레임 단위 탐색</string>
     <string name="fast_scrub_playback_summary">재생바와 화면 제스처로 탐색할 때 가장 가까운 키프레임에 맞춥니다. 키프레임 정보를 읽을 수 없는 영상은 선택한 시간으로 이동합니다.</string>
+    <string name="app_theme">앱 테마</string>
+    <string name="welcome_subtitle">기기에 있는 영상이나 네트워크 스트림을 재생하세요.</string>
+    <string name="open_file">파일 열기</string>
+    <string name="stream_section_label">네트워크 스트림</string>
+    <string name="recent_items_count">%1$d개</string>
+    <string name="app_version_caption">v%1$s</string>
+    <string name="device_info_caption">%1$s %2$s (API %3$d)</string>
+    <string name="sleep_minutes_remaining">%1$d분 남음</string>
+    <string name="playback_rate_value">%1$.2f×</string>
+    <string name="buffering_percent">버퍼링 %1$d%%</string>
 </resources>

@@ -3,17 +3,12 @@ package dev.jj.player.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,8 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import dev.jj.player.R
+import dev.jj.player.data.AppThemeMode
 import dev.jj.player.data.AppSettings
 import dev.jj.player.data.EndBehavior
 import dev.jj.player.data.ResumeMode
@@ -33,6 +28,12 @@ import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.player.engine.VlcOptionsBuilder
 import dev.jj.player.player.gesture.SwipeSeekRatio
+import dev.jj.player.ui.theme.JJAlertDialog
+import dev.jj.player.ui.theme.JJChoiceRow
+import dev.jj.player.ui.theme.JJPrimaryButton
+import dev.jj.player.ui.theme.JJSecondaryButton
+import dev.jj.player.ui.theme.JJShapes
+import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
 import java.util.Locale
 
 internal enum class ActiveChoiceDialog {
@@ -52,6 +53,7 @@ internal enum class ActiveChoiceDialog {
     SUB_FONT_SIZE,
     SUB_OUTLINE,
     SUB_BG_OPACITY,
+    APP_THEME,
     RESUME_MODE,
     END_BEHAVIOR,
     ASPECT_MODE,
@@ -224,6 +226,14 @@ internal fun SettingsDialogs(
             onDismiss = onDismissChoice
         )
 
+        ActiveChoiceDialog.APP_THEME -> SingleChoiceDialog(
+            title = stringResource(R.string.app_theme),
+            options = AppThemeMode.entries.map { it.name to it.label },
+            selected = settings.appTheme.name,
+            onSelect = { value -> onUpdate { it.copy(appTheme = AppThemeMode.valueOf(value)) } },
+            onDismiss = onDismissChoice
+        )
+
         ActiveChoiceDialog.RESUME_MODE -> SingleChoiceDialog(
             title = "이어서 보기 동작",
             options = ResumeMode.entries.map { it.name to it.label },
@@ -300,34 +310,34 @@ internal fun SettingsDialogs(
         CrashLogDialog(crashLogText, onDismissCrashLog, onExportCrashLog, onDeleteCrashLog)
     }
     if (confirmClearHistory) {
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = onDismissClearHistory,
             title = { Text("재생 기록 전체 삭제") },
             text = { Text("저장된 이어보기 위치와 파일별 설정이 모두 삭제됩니다.") },
             confirmButton = {
-                TextButton(onClick = {
+                JJPrimaryButton(onClick = {
                     onDismissClearHistory()
                     onClearHistory()
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
-                TextButton(onClick = onDismissClearHistory) { Text(stringResource(R.string.cancel)) }
+                JJSecondaryButton(onClick = onDismissClearHistory) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
     if (confirmReset) {
-        AlertDialog(
+        JJAlertDialog(
             onDismissRequest = onDismissReset,
             title = { Text("설정 초기화") },
             text = { Text("모든 앱 설정을 기본값으로 되돌릴까요?") },
             confirmButton = {
-                TextButton(onClick = {
+                JJPrimaryButton(onClick = {
                     onDismissReset()
                     onResetDefaults()
                 }) { Text(stringResource(R.string.confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = onDismissReset) { Text(stringResource(R.string.cancel)) }
+                JJSecondaryButton(onClick = onDismissReset) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -336,21 +346,21 @@ internal fun SettingsDialogs(
 @Composable
 private fun CodecReportDialog(report: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.codec_inspector_dialog_title)) },
         text = { ReportText(report) },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("JJPlayer Codec Report", report))
-                    Toast.makeText(context, R.string.copied_toast, Toast.LENGTH_SHORT).show()
-                }) {
-                    Text(stringResource(R.string.copy_report))
-                }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        dismissButton = {
+            JJSecondaryButton(onClick = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(ClipData.newPlainText("JJPlayer Codec Report", report))
+                Toast.makeText(context, R.string.copied_toast, Toast.LENGTH_SHORT).show()
+            }) {
+                Text(stringResource(R.string.copy_report))
             }
+        },
+        confirmButton = {
+            JJPrimaryButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         }
     )
 }
@@ -359,34 +369,32 @@ private fun CodecReportDialog(report: String, onDismiss: () -> Unit) {
 private fun CrashLogDialog(logContent: String, onDismiss: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     val hasLog = logContent.isNotBlank()
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.crash_log_dialog_title)) },
         text = { ReportText(if (hasLog) logContent else stringResource(R.string.crash_log_empty)) },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (hasLog) {
-                    TextButton(onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("JJPlayer Crash Log", logContent))
-                        Toast.makeText(context, R.string.crash_log_copied_toast, Toast.LENGTH_SHORT).show()
-                    }) {
-                        Text(stringResource(R.string.copy_report))
-                    }
-                    TextButton(onClick = onExport) { Text(stringResource(R.string.export_log)) }
-                    TextButton(onClick = onDelete) { Text(stringResource(R.string.delete)) }
+        dismissButton = {
+            if (hasLog) {
+                JJSecondaryButton(onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("JJPlayer Crash Log", logContent))
+                    Toast.makeText(context, R.string.crash_log_copied_toast, Toast.LENGTH_SHORT).show()
+                }) {
+                    Text(stringResource(R.string.copy_report))
                 }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+                JJSecondaryButton(onClick = onExport) { Text(stringResource(R.string.export_log)) }
+                JJSecondaryButton(onClick = onDelete) { Text(stringResource(R.string.delete)) }
             }
+        },
+        confirmButton = {
+            JJPrimaryButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         }
     )
 }
 
 @Composable
 private fun ReportText(text: String) {
-    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Text(text = text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-    }
+    Text(text = text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
 }
 
 @Composable
@@ -397,27 +405,25 @@ private fun SingleChoiceDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.selectableGroup()) {
                 options.forEach { (value, label) ->
-                    val marker = if (value == selected) "● " else "○ "
-                    TextButton(
+                    JJChoiceRow(
+                        selected = value == selected,
+                        label = label,
                         onClick = {
                             onSelect(value)
                             onDismiss()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(text = "$marker$label", modifier = Modifier.fillMaxWidth())
-                    }
+                        }
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            JJPrimaryButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         }
     )
 }
@@ -431,7 +437,7 @@ private fun TextInputDialog(
     onDismiss: () -> Unit
 ) {
     var value by remember(initialValue) { mutableStateOf(initialValue) }
-    AlertDialog(
+    JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -440,17 +446,19 @@ private fun TextInputDialog(
                 onValueChange = { value = it },
                 placeholder = { Text(placeholder) },
                 singleLine = true,
+                shape = JJShapes.small,
+                colors = jjOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
         },
         confirmButton = {
-            TextButton(onClick = {
+            JJPrimaryButton(onClick = {
                 onSave(value)
                 onDismiss()
             }) { Text(stringResource(R.string.confirm)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            JJSecondaryButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
 }

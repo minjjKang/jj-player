@@ -41,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +67,8 @@ import dev.jj.player.data.AppSettings
 import dev.jj.player.diagnostics.CrashLogger
 import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.subtitle.SubtitleFont
+import dev.jj.player.ui.theme.JJHorizontalDivider
+import dev.jj.player.ui.theme.JJTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +86,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val colors = JJTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val categoryListScrollState = rememberScrollState()
@@ -212,22 +216,32 @@ internal fun SettingsScreen(
         BackHandler(enabled = showingSubPage, onBack = handleBack)
 
         Scaffold(
+            containerColor = colors.canvas,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                TopAppBar(
-                    title = {
-                        val titleRes = if (showingSubPage) navState.selectedCategory.titleRes else R.string.settings_title
-                        Text(stringResource(titleRes))
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = handleBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back)
-                            )
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = colors.canvas,
+                            scrolledContainerColor = colors.canvas,
+                            titleContentColor = colors.textPrimary,
+                            navigationIconContentColor = colors.textPrimary
+                        ),
+                        title = {
+                            val titleRes = if (showingSubPage) navState.selectedCategory.titleRes else R.string.settings_title
+                            Text(stringResource(titleRes))
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = handleBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.back)
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                    JJHorizontalDivider()
+                }
             }
         ) { innerPadding ->
             val contentModifier = Modifier
@@ -245,7 +259,7 @@ internal fun SettingsScreen(
                         onSelectCategory = onSelectCategory,
                         modifier = Modifier.width(calculateNavigationPaneWidthDp(availableWidthDp).dp).fillMaxHeight()
                     )
-                    VerticalDivider()
+                    VerticalDivider(thickness = 1.dp, color = colors.divider)
                     SettingsCategoryDetailPane(
                         category = navState.selectedCategory,
                         showHeader = true,

@@ -8,9 +8,6 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.jj.player.R
@@ -18,6 +15,9 @@ import dev.jj.player.data.AppDatabase
 import dev.jj.player.data.AppSettings
 import dev.jj.player.data.MediaStateRepository
 import dev.jj.player.data.SettingsRepository
+import dev.jj.player.ui.theme.JJPlayerTheme
+import dev.jj.player.ui.theme.JJSystemBars
+import dev.jj.player.ui.theme.applyJJSystemBars
 import kotlinx.coroutines.launch
 
 class SettingsActivity : ComponentActivity() {
@@ -27,7 +27,7 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        applyJJSystemBars()
         settingsRepo = SettingsRepository.getInstance(this)
         mediaRepo = MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao())
 
@@ -37,7 +37,8 @@ class SettingsActivity : ComponentActivity() {
                 .value
             val scope = rememberCoroutineScope()
 
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            JJPlayerTheme(themeMode = settings.appTheme) {
+                JJSystemBars(this@SettingsActivity)
                 SettingsScreen(
                     settings = settings,
                     onUpdate = { transform ->

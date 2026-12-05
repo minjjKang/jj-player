@@ -43,6 +43,7 @@ class SettingsRepositoryTest {
 
     @Test
     fun `updates, clamps out-of-range fields, exports, and imports JSON`() = runBlocking {
+        assertEquals(AppThemeMode.DARK, repo.current().appTheme)
         repo.update {
             it.copy(
                 defaultDecoderMode = DecoderMode.HW_PLUS.name,
@@ -51,6 +52,7 @@ class SettingsRepositoryTest {
                 doubleTapSeekSeconds = 15,
                 videoOutputMode = VideoOutputMode.OPENGL.name,
                 resumeMode = ResumeMode.ALWAYS,
+                appTheme = AppThemeMode.LIGHT,
                 userAgent = "JJPlayerTest/1.0"
             )
         }
@@ -61,6 +63,7 @@ class SettingsRepositoryTest {
         assertEquals(200, current.maxBoostPercent)
         assertEquals(15, current.doubleTapSeekSeconds)
         assertEquals(ResumeMode.ALWAYS, current.resumeMode)
+        assertEquals(AppThemeMode.LIGHT, current.appTheme)
 
         val gestureCfg = current.toGestureConfig()
         assertEquals(15_000L, gestureCfg.doubleTapSeekMs)
@@ -69,11 +72,13 @@ class SettingsRepositoryTest {
         val exported = repo.exportJson()
         repo.resetToDefaults()
         assertEquals(ResumeMode.ASK, repo.current().resumeMode)
+        assertEquals(AppThemeMode.DARK, repo.current().appTheme)
         assertEquals(false, repo.current().pipPromptAnswered)
         assertEquals(false, repo.current().autoEnterPip)
         assertEquals(listOf("FIT", "FILL", "STRETCH"), AspectMode.entries.map { it.name })
         assertEquals("비율 유지", AspectMode.FIT.label)
 
+        repo.update { it.copy(appTheme = AppThemeMode.SYSTEM) }
         // Old JSON missing newer fields or containing removed AspectMode values still decodes safely
         val legacyImport = repo.importJson(
             """{"defaultAspectMode":"RATIO_16_9","seekRangeSeconds":180,"userAgent":"LegacyUA","localSeekPreview":false}"""
@@ -83,11 +88,13 @@ class SettingsRepositoryTest {
         assertFalse(repo.exportJson().contains("seekRangeSeconds"))
         assertEquals("LegacyUA", repo.current().userAgent)
         assertEquals(false, repo.current().pipPromptAnswered)
+        assertEquals(AppThemeMode.DARK, repo.current().appTheme)
 
         val imported = repo.importJson(exported)
         assertTrue(imported.isSuccess)
         assertEquals("JJPlayerTest/1.0", repo.current().userAgent)
         assertEquals(ResumeMode.ALWAYS, repo.current().resumeMode)
+        assertEquals(AppThemeMode.LIGHT, repo.current().appTheme)
     }
 
     @Test
