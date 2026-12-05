@@ -16,8 +16,7 @@ class SeekScrubber(
     private val showIndependentPreview: (positionMs: Long, snapped: Boolean) -> Boolean = { _, _ -> false },
     private val onPreviewSettled: (Long) -> Unit = {},
     private val seekSyncFrame: ((Long) -> Unit)? = null,
-    private val nearestKeyframeMs: (Long) -> Long? = { null },
-    private val beginPreview: () -> Unit = {}
+    private val nearestKeyframeMs: (Long) -> Long? = { null }
 ) {
     private var useSyncFrames = false
     private var submittedExact = false
@@ -37,7 +36,6 @@ class SeekScrubber(
     private var submittedAtMs = 0L
     private var submittedGeneration: Long? = null
     private var dispatchJob: Job? = null
-    private var pauseJob: Job? = null
 
     fun onStart(
         isLocalMedia: Boolean,
@@ -57,17 +55,7 @@ class SeekScrubber(
             highResolution && decoderReadyCount() != null -> maxOf(localIntervalMs, 1_000L)
             else -> localIntervalMs
         }
-        beginPreview()
-        if (prepareFirstTarget) {
-            // Keep audio and the video clock running for a tap. Pause on movement or hold.
-            pauseJob = scope.launch {
-                delay(100)
-                pauseJob = null
-                pauseForPreview()
-            }
-        } else {
-            pauseForPreview()
-        }
+        pauseForPreview()
     }
 
     /** Returns the position to show on the seek bar and gesture HUD. */
@@ -76,18 +64,8 @@ class SeekScrubber(
         val keyframe = nearestKeyframeMs(positionMs)
         val targetMs = keyframe ?: positionMs
         val snapped = keyframe != null
-        if (pauseJob != null && lastInputMs != null && lastInputMs != positionMs) {
-            pauseJob?.cancel()
-            pauseJob = null
-            pauseForPreview()
-        }
         lastInputMs = positionMs
         displayedMs = targetMs
-        if (prepareFirstTarget) {
-            // A stationary slider tap can start the final seek at DOWN and reuse it at UP.
-            prepareFirstTarget = false
-            submit(targetMs, exact = true)
-        }
         if (independentTargetMs == targetMs && independentSnapped == snapped) return targetMs
         if (showIndependentPreview(targetMs, snapped)) {
             if (independentTargetMs == null) {
@@ -131,7 +109,9 @@ class SeekScrubber(
 
     private fun preparePlayback(targetMs: Long, snapped: Boolean) {
         val now = nowMs()
-        if (snapped && isLocalMedia && targetMs != submittedMs && (submittedMs == null || now - submittedAtMs >= 100L ||
+        if (prepareFirstTarget && submittedMs == null) {
+            submit(targetMs, exact = true)
+        } else if (snapped && isLocalMedia && targetMs != submittedMs && (submittedMs == null || now - submittedAtMs >= 100L ||
                 (submittedGeneration != null && decoderReadyCount() != submittedGeneration))) {
             submit(targetMs, exact = true)
         }
@@ -187,8 +167,6 @@ class SeekScrubber(
     fun onCancel() {
         if (!active) return
         active = false
-        pauseJob?.cancel()
-        pauseJob = null
         dispatchJob?.cancel()
         dispatchJob = null
         pendingMs = null

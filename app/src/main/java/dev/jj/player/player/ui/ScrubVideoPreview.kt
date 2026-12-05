@@ -25,8 +25,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import dev.jj.player.media.HttpRangeFile
 import dev.jj.player.media.UriResolver
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
@@ -42,8 +40,7 @@ internal class ScrubVideoPreview(
     context: Context,
     private val uri: Uri,
     private val userAgent: String?,
-    private val keyframes: ScrubKeyframes,
-    private val rangeFile: HttpRangeFile? = null
+    private val keyframes: ScrubKeyframes
 ) :
     FrameLayout(context) {
     private var rendered = false
@@ -135,19 +132,15 @@ internal class ScrubVideoPreview(
         // Small forward steps can reuse the running decoder instead of repeating a sync picture.
         val incremental = continuing && stepMs > 0 && output != null &&
             predictedMs - output.positionMs in 1..750
-        // Limit error to roughly a refresh of the preview at this finger velocity. Between
-        // widely spaced keyframes, Media3 can decode a new picture within the current GOP.
-        val windowMs = if (continuing) (abs(stepMs) * 120 / elapsedMs).coerceAtMost(8_000L) else Long.MAX_VALUE
         val syncMs = when {
             precise || incremental -> null
             snapped -> positionMs
-            else -> keyframes.nearestMs(predictedMs)?.takeIf { abs(it - predictedMs) <= windowMs }
+            else -> keyframes.nearestMs(predictedMs)
         }
         val targetMs = syncMs ?: predictedMs
         if (rendered && (alpha > 0f || requestedMs == targetMs)) alpha = 1f
         val allowedErrorUs = when {
             precise || incremental -> 0L
-            syncMs == null && continuing -> windowMs / 100 * 100_000
             syncMs == null -> Long.MAX_VALUE
             else -> 1_000L
         }
@@ -178,12 +171,7 @@ internal class ScrubVideoPreview(
             val upstream = if (network && !hlsPlaylist) {
                 DataSource.Factory { PreviewHttpDataSource(http.createDataSource()) }
             } else http
-            val sources = if (rangeFile != null) {
-                ProgressiveMediaSource.Factory(rangeFile.dataSourceFactory(), keyframes)
-                    .setContinueLoadingCheckIntervalBytes(64 * 1024)
-            } else {
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream), keyframes)
-            }
+            val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream), keyframes)
             val decoder = ExoPlayer.Builder(context).setMediaSourceFactory(sources).setLoadControl(load).build()
             player = decoder
             decoder.volume = 0f
