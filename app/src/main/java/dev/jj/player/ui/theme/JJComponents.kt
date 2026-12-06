@@ -48,6 +48,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -91,9 +92,9 @@ internal val playerOverlayTextShadow = Shadow(
 )
 
 // Draw-only chrome lets gestures in the gaps between controls reach the video.
-internal fun Modifier.playerOverlayPill(fillAlpha: Float = 0.42f): Modifier =
-    background(Color.Black.copy(alpha = fillAlpha), CircleShape)
-        .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+internal fun Modifier.playerOverlayPill(fillAlpha: Float = 0.42f, shape: Shape = CircleShape): Modifier =
+    background(Color.Black.copy(alpha = fillAlpha), shape)
+        .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
 
 @Composable
 fun JJCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {

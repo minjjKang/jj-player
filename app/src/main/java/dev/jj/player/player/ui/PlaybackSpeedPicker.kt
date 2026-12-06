@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jj.player.R
+import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.playerOverlayPill
 
@@ -70,13 +71,11 @@ internal fun PlaybackSpeedPicker(
     modifier: Modifier = Modifier
 ) {
     val title = stringResource(R.string.playback_speed)
-    BackHandler {
-        // Keep the picker and playback open until the user taps outside the picker.
-    }
+    BackHandler(onBack = onDismiss)
 
     BoxWithConstraints(
         modifier = modifier
-            .playerOverlayPill()
+            .playerOverlayPill(shape = JJShapes.medium)
             .pointerInput(Unit) { detectTapGestures { } }
             .semantics {
                 paneTitle = title
