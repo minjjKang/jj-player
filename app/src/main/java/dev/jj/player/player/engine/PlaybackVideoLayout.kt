@@ -58,13 +58,14 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
                 return
             }
             assView?.show(emptyList())
-            if (subtitles == null && cues.isNotEmpty()) {
+            val stacked = SubtitleCueStacker.stackOverlappingCues(cues)
+            if (subtitles == null && stacked.isNotEmpty()) {
                 subtitles = SubtitleView(frame.context).also { view ->
                     subtitleConfig?.let { configureSubtitleView(view, it) }
                     frame.addView(view)
                 }
             }
-            subtitles?.setCues(cues)
+            subtitles?.setCues(stacked)
         }
 
         fun configureAss(fonts: AssFontResolver?, positionUs: () -> Long, playing: () -> Boolean) {

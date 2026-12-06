@@ -10,7 +10,7 @@ internal object SrtCues {
         val cues = mutableListOf<SamiCue>()
         for (block in normalized.split(Regex("""\n[ \t]*\n+"""))) {
             val lines = block.lines()
-            val i = if (lines.first().toIntOrNull() != null) 1 else 0
+            val i = if (lines.first().trim().toIntOrNull() != null) 1 else 0
             if (i + 1 >= lines.size) return null
             val match = timing.matchEntire(lines[i].trim()) ?: return null
             fun timestamp(start: Int): Long {

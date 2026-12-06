@@ -811,7 +811,9 @@ internal class ExoPlayerEngine(
             val extractors = ExtractorsFactory {
                 val parser = if (sub.mimeType == MimeTypes.TEXT_SSA) {
                     AssMedia3Parser(sub.sourceUri?.toString(), onScript = { worker?.script("ext:$index", it) })
-                } else subtitleParserFactory.create(format)
+                } else {
+                    OverlappingSubtitleParser(subtitleParserFactory.create(format))
+                }
                 arrayOf(DelayedSubtitleExtractor(parser, format) { built.renderers.subtitleDelayUs })
             }
             ProgressiveMediaSource.Factory(dataSource, extractors)

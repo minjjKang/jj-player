@@ -2,13 +2,17 @@ package dev.jj.player.player.engine
 
 import android.net.Uri
 import androidx.annotation.OptIn
-import androidx.media3.common.Format
 import androidx.media3.common.C
-import androidx.media3.common.Tracks
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
+import java.util.TreeMap
 
 internal object ExoSubtitleSupport {
     @OptIn(UnstableApi::class)
@@ -58,5 +62,112 @@ internal class DelayedSubtitleExtractor(
         val delayUs = delayUsProvider()
         val adjusted = if (delayUs > 0L) (timeUs - delayUs).coerceAtLeast(0L) else timeUs
         super.seek(position, adjusted)
+    }
+}
+
+/**
+ * Slices overlapping text subtitle cues into non-overlapping concurrent intervals so seeking
+ * into the middle of overlapping cues (e.g. SubRip) always restores every active cue.
+ */
+@OptIn(UnstableApi::class)
+internal class OverlappingSubtitleParser(
+    private val delegate: SubtitleParser
+) : SubtitleParser {
+    override fun getCueReplacementBehavior(): Int = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+
+    override fun reset() = delegate.reset()
+
+    override fun parse(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+        outputOptions: SubtitleParser.OutputOptions,
+        output: Consumer<CuesWithTiming>
+    ) {
+        val collected = mutableListOf<CuesWithTiming>()
+        delegate.parse(data, offset, length, SubtitleParser.OutputOptions.allCues()) { sample ->
+            collected += sample
+        }
+        if (collected.isEmpty()) return
+
+        val timed = mutableListOf<CuesWithTiming>()
+        val untimed = mutableListOf<CuesWithTiming>()
+        var hasOverlap = false
+        var maxEndUs = Long.MIN_VALUE
+        for (sample in collected) {
+            if (sample.startTimeUs == C.TIME_UNSET || sample.durationUs <= 0L || sample.durationUs == C.TIME_UNSET) {
+                untimed += sample
+                continue
+            }
+            if (sample.startTimeUs < maxEndUs) {
+                hasOverlap = true
+            }
+            val endUs = sample.startTimeUs + sample.durationUs
+            if (endUs > maxEndUs) {
+                maxEndUs = endUs
+            }
+            timed += sample
+        }
+
+        if (!hasOverlap) {
+            emitFiltered(collected, outputOptions, output)
+            return
+        }
+
+        val boundaries = TreeMap<Long, Changes>()
+        var nextId = 0
+        for (sample in timed) {
+            val startUs = sample.startTimeUs
+            val endUs = startUs + sample.durationUs
+            for (cue in sample.cues) {
+                val id = nextId++
+                boundaries.getOrPut(startUs, ::Changes).starts += id to cue
+                boundaries.getOrPut(endUs, ::Changes).ends += id
+            }
+        }
+
+        val merged = mutableListOf<CuesWithTiming>()
+        val active = sortedMapOf<Int, Cue>()
+        boundaries.forEach { (timeUs, changes) ->
+            changes.ends.forEach(active::remove)
+            active.putAll(changes.starts)
+            val nextTimeUs = boundaries.higherKey(timeUs)
+            if (nextTimeUs != null && active.isNotEmpty()) {
+                merged += CuesWithTiming(active.values.toList(), timeUs, nextTimeUs - timeUs)
+            }
+        }
+        merged.addAll(untimed)
+        emitFiltered(merged, outputOptions, output)
+    }
+
+    private fun emitFiltered(
+        samples: List<CuesWithTiming>,
+        outputOptions: SubtitleParser.OutputOptions,
+        output: Consumer<CuesWithTiming>
+    ) {
+        val startTimeUs = outputOptions.startTimeUs
+        if (startTimeUs == C.TIME_UNSET) {
+            samples.forEach(output::accept)
+            return
+        }
+        val before = mutableListOf<CuesWithTiming>()
+        for (sample in samples) {
+            val endUs = if (sample.startTimeUs != C.TIME_UNSET && sample.durationUs != C.TIME_UNSET) {
+                sample.startTimeUs + sample.durationUs
+            } else {
+                Long.MAX_VALUE
+            }
+            if (endUs > startTimeUs) {
+                output.accept(sample)
+            } else if (outputOptions.outputAllCues) {
+                before += sample
+            }
+        }
+        before.forEach(output::accept)
+    }
+
+    private class Changes {
+        val starts = mutableListOf<Pair<Int, Cue>>()
+        val ends = mutableListOf<Int>()
     }
 }
