@@ -146,10 +146,11 @@ class VlcPlayerEngine(
             return
         }
         if (keepAudioPlaying) resumeAfterSeekPreview()
-        resumeAfterScrub = false
         backgrounded = true
         backgroundKeepAudio = keepAudioPlaying
-        backgroundWasPlaying = _state.value.isPlaying || runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
+        backgroundWasPlaying = !pauseOncePlaying && (resumeAfterScrub ||
+            runCatching { mediaPlayer.isPlaying }.getOrDefault(_state.value.isPlaying))
+        resumeAfterScrub = false
         backgroundResumePositionMs = runCatching { mediaPlayer.time }.getOrDefault(0L)
             .coerceAtLeast(_state.value.positionMs)
 
@@ -465,6 +466,7 @@ class VlcPlayerEngine(
 
     override fun pause() {
         resumeAfterScrub = false
+        backgroundWasPlaying = false
         if (released) return
         runCatching {
             if (mediaPlayer.isPlaying) {

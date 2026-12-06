@@ -745,9 +745,13 @@ internal class ExoPlayerEngine(
     }
 
     override fun onBackground(keepAudioPlaying: Boolean) {
-        resumeOnForeground = !keepAudioPlaying && (player.playWhenReady || resumeAfterScrub)
+        val wasPlaying = resumeAfterScrub || (!dragging && player.playWhenReady)
         endScrub()
-        if (keepAudioPlaying) resumeAfterSeekPreview() else pause()
+        if (!keepAudioPlaying) {
+            pause()
+            resumeOnForeground = wasPlaying &&
+                (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        }
         detachVideoLayout()
     }
 
@@ -765,6 +769,7 @@ internal class ExoPlayerEngine(
     override fun previewGeneration() = decoderReadyCount()
     override fun play() = player.play()
     override fun pause() {
+        resumeOnForeground = false
         resumeAfterScrub = false
         player.pause()
     }

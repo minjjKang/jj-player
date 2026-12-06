@@ -582,9 +582,6 @@ class PlayerActivity : ComponentActivity() {
     override fun onPause() {
         startPlaybackServiceIfPending()
         super.onPause()
-        if (!isInPictureInPictureMode && !isInMultiWindowMode && !currentSettings.backgroundPlayback) {
-            engineFlow.value?.pause()
-        }
     }
 
     override fun onStop() {
