@@ -152,7 +152,7 @@ class GestureController(
         lastY = y
     }
 
-    fun onUp(x: Float, y: Float) {
+    fun onUp(x: Float, y: Float, toggleOverlayOnTap: Boolean = true) {
         if (isLocked) return
 
         when (state) {
@@ -162,9 +162,9 @@ class GestureController(
                 } else {
                     lastDoubleTapZone = null
                     accumulatedDoubleTapMs = 0L
-                    callback.onToggleOverlay()
+                    if (toggleOverlayOnTap) callback.onToggleOverlay()
                     if (config.enableDoubleTap) {
-                        toggledOverlayOnFirstTap = true
+                        toggledOverlayOnFirstTap = toggleOverlayOnTap
                         state = State.TAP_CANDIDATE
                     } else {
                         toggledOverlayOnFirstTap = false

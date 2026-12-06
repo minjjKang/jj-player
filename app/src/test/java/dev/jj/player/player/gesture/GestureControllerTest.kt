@@ -219,6 +219,23 @@ class GestureControllerTest {
     }
 
     @Test
+    fun `a tap that dismisses a panel can start a double tap without revealing controls`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot()
+
+        ctrl.onDown(800f, 250f, snap)
+        ctrl.onUp(800f, 250f, toggleOverlayOnTap = false)
+        assertEquals(GestureController.State.TAP_CANDIDATE, ctrl.state)
+        assertEquals(0, cb.toggleOverlayCount)
+
+        ctrl.onDown(800f, 250f, snap)
+        ctrl.onUp(800f, 250f)
+        assertEquals(0, cb.revertOverlayToggleCount)
+        assertEquals(listOf(310_000L), cb.doubleTapTargets)
+    }
+
+    @Test
     fun `ignores touches inside top, bottom, and side dead zones`() {
         val cb = RecordingCallback()
         val ctrl = createController(cb)
