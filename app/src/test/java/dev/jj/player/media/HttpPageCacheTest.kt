@@ -106,6 +106,86 @@ class HttpPageCacheTest {
     }
 
     @Test
+    fun prefetchRangesCoalesceMissingPagesAroundCachedPagesAndAnchors() {
+        val page = HttpPageCache.PAGE_SIZE
+        val anchorStarted = CountDownLatch(1)
+        val tailStarted = CountDownLatch(1)
+        val requests = ConcurrentLinkedQueue<IntRange>()
+        val origin = rangeOrigin(8 * page) { bounds ->
+            requests.add(bounds)
+            if (bounds.first == 2 * page) anchorStarted.countDown()
+            if (bounds.first == 4 * page && bounds.last == 7 * page - 1) tailStarted.countDown()
+        }
+        HttpPageCache(origin, null).use { cache ->
+            cache.page(0)
+            cache.prefetch(listOf(2L * page))
+            assertTrue(anchorStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(page, cache.page(3).size)
+
+            val range = -17L until 7L * page
+            cache.prefetchRanges(listOf(range, range))
+            assertTrue(tailStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(page, cache.page(1).size)
+            assertEquals(page, cache.page(6).size)
+            assertEquals(
+                listOf(0 until page, page until 2 * page, 2 * page until 4 * page, 4 * page until 7 * page),
+                requests.sortedBy { it.first }
+            )
+        }
+    }
+
+    @Test
+    fun prefetchRangesCapBytesClampToEofAndEvictFromPlaybackWindow() {
+        val page = HttpPageCache.PAGE_SIZE
+        val size = 39 * page + 17
+        val gopStarted = CountDownLatch(1)
+        val eofStarted = CountDownLatch(1)
+        val requests = ConcurrentLinkedQueue<IntRange>()
+        val origin = rangeOrigin(size) { bounds ->
+            requests.add(bounds)
+            if (bounds == (2 * page until 34 * page)) gopStarted.countDown()
+            if (bounds == (39 * page until size)) eofStarted.countDown()
+        }
+        HttpPageCache(origin, null, windowPages = 32).use { cache ->
+            cache.page(0)
+            cache.prefetchRanges(listOf(2L * page + 1..Long.MAX_VALUE))
+            assertTrue(gopStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(page, cache.page(33).size)
+
+            cache.prefetchRanges(listOf(39L * page..Long.MAX_VALUE))
+            assertTrue(eofStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(17, cache.page(39).size)
+            assertEquals(page, cache.page(2).size)
+            assertEquals(
+                listOf(0 until page, 2 * page until 34 * page, 39 * page until size, 2 * page until 3 * page),
+                requests.toList()
+            )
+        }
+    }
+
+    private fun rangeOrigin(size: Int, onRequest: (IntRange) -> Unit): URL =
+        URL(null, "http://media.invalid/video", object : URLStreamHandler() {
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                private val bounds by lazy {
+                    val (start, end) = getRequestProperty("Range").removePrefix("bytes=").split('-')
+                    start.toInt()..end.toInt()
+                }
+
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode() = HTTP_PARTIAL
+                override fun getHeaderField(name: String) =
+                    if (name == "Content-Range") "bytes ${bounds.first}-${bounds.last}/$size" else null
+
+                override fun getInputStream(): java.io.InputStream {
+                    onRequest(bounds)
+                    return ByteArray(bounds.last - bounds.first + 1).inputStream()
+                }
+            }
+        })
+
+    @Test
     fun tailRangeIsClampedToKnownMediaLength() {
         val page = HttpPageCache.PAGE_SIZE
         val tailBytes = 57_311

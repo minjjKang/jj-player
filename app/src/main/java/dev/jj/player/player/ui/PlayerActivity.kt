@@ -151,7 +151,6 @@ import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
 import dev.jj.player.player.gesture.BrightnessController
-import dev.jj.player.player.gesture.DoubleTapSeekResult
 import dev.jj.player.player.gesture.GestureCallback
 import dev.jj.player.player.gesture.GestureConfig
 import dev.jj.player.player.gesture.GestureController
@@ -1453,7 +1452,6 @@ private fun PlayerGestureScreen(
     var longPressJob by remember { mutableStateOf<Job?>(null) }
 
     val gestureController = remember(seekScrubber) {
-        val gestureUri = state.uri
         GestureController(
             config = gestureConfig,
             callback = object : GestureCallback {
@@ -1506,22 +1504,9 @@ private fun PlayerGestureScreen(
                     revertSeekPreview(startPositionMs)
                 }
 
-                override fun onDoubleTapSeek(targetMs: Long): Long =
-                    onDoubleTapSeek(targetMs, chaining = false).positionMs
-
-                override fun onDoubleTapSeek(targetMs: Long, chaining: Boolean): DoubleTapSeekResult {
-                    val position = nearestKeyframeMs(targetMs) ?: targetMs
-                    if (engine == null || !latestState.isSeekable) return DoubleTapSeekResult(position)
-                    val preview = engine is ExoPlayerEngine && chaining && !latestSnapEnabled
-                    val snapped = engine is ExoPlayerEngine && position != targetMs
-                    engine.seekTo(position, fast = preview || snapped)
-                    return DoubleTapSeekResult(position, needsExactCommit = preview)
-                }
-
-                override fun onDoubleTapChainEnd(targetMs: Long) {
-                    if (engine is ExoPlayerEngine && engine.state.value.uri == gestureUri) {
-                        engine.commitDoubleTapSeek(targetMs)
-                    }
+                override fun onDoubleTapSeek(targetMs: Long): Long {
+                    if (latestState.isSeekable) engine?.seekTo(targetMs, fast = false)
+                    return targetMs
                 }
 
                 override fun onVerticalGestureStart() {

@@ -64,7 +64,6 @@ class GestureController(
     private var doubleTapPositionMs = 0L
     private var doubleTapDurationMs = 0L
     private var continuingChain = false
-    private var needsExactChainCommit = false
 
     fun updateViewport(widthPx: Float, heightPx: Float, density: Float) {
         this.viewWidth = widthPx.coerceAtLeast(1f)
@@ -114,7 +113,6 @@ class GestureController(
                 val slopPx = config.touchSlopDp * density
                 if (dist < slopPx) return
 
-                val seekStartMs = if (needsExactChainCommit) doubleTapPositionMs else snapshot.positionMs
                 if (continuingChain) {
                     finishDoubleTapChain()
                     callback.onHudChanged(null)
@@ -125,7 +123,7 @@ class GestureController(
 
                 if (absDx >= absDy * config.directionBias && config.enableSwipeSeek && snapshot.durationMs > 0L) {
                     state = State.SEEKING
-                    startSeekTimeMs = seekStartMs
+                    startSeekTimeMs = snapshot.positionMs
                     seekDurationMs = snapshot.durationMs
                     hitBoundary = false
                     callback.onSeekStart()
@@ -310,9 +308,7 @@ class GestureController(
         lastDoubleTapZone = zone
         state = State.DOUBLE_TAP_CHAIN
         val target = (doubleTapStartMs + accumulatedDoubleTapMs).coerceIn(0L, doubleTapDurationMs)
-        val result = callback.onDoubleTapSeek(target, chaining = continuingChain)
-        doubleTapPositionMs = result.positionMs
-        needsExactChainCommit = result.needsExactCommit
+        doubleTapPositionMs = callback.onDoubleTapSeek(target)
         callback.onHudChanged(GestureHudState.DoubleTapSeek(zone, doubleTapPositionMs - doubleTapStartMs))
         triggerHaptic(HapticCue.STEP)
     }
@@ -368,10 +364,6 @@ class GestureController(
         continuingChain = false
         lastDoubleTapZone = null
         accumulatedDoubleTapMs = 0L
-        if (needsExactChainCommit) {
-            needsExactChainCommit = false
-            callback.onDoubleTapChainEnd(doubleTapPositionMs)
-        }
     }
 
     private fun resetToIdle() {

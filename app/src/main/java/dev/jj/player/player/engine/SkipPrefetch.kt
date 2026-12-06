@@ -1,17 +1,17 @@
 package dev.jj.player.player.engine
 
-/** Rate-limits playback prefetch and avoids repeating offsets shared by successive skip targets. */
+/** Rate-limits playback prefetch and avoids repeating GOP ranges shared by successive skip targets. */
 internal class SkipPrefetch {
     private var lastPositionMs: Long? = null
-    private var lastOffsets = emptySet<Long>()
+    private var lastRanges = emptySet<LongRange>()
 
-    fun offsets(
+    fun ranges(
         positionMs: Long,
         durationMs: Long,
         skipDeltaMs: Long,
-        seekOffset: (Long) -> Long?
-    ): List<Long> {
-        if (durationMs <= 0L) return emptyList()
+        seekRange: (Long) -> LongRange?
+    ): List<LongRange> {
+        if (durationMs <= 0L || skipDeltaMs <= 0L) return emptyList()
         val previous = lastPositionMs
         if (previous == null || positionMs < previous) {
             lastPositionMs = positionMs
@@ -19,13 +19,11 @@ internal class SkipPrefetch {
         }
         if (positionMs - previous < 2_000L) return emptyList()
         lastPositionMs = positionMs
-        val targets = setOf(
-            positionMs + minOf(skipDeltaMs, (durationMs - positionMs).coerceAtLeast(0L)),
-            (positionMs - skipDeltaMs).coerceAtLeast(0L)
-        )
-        val offsets = targets.mapNotNull(seekOffset).toSet()
-        val changed = offsets - lastOffsets
-        lastOffsets = offsets
+        val forward = (minOf(positionMs, durationMs - skipDeltaMs) + skipDeltaMs).coerceAtLeast(0L)
+        val backward = (maxOf(positionMs, skipDeltaMs) - skipDeltaMs).coerceAtMost(durationMs)
+        val ranges = setOf(forward, backward).mapNotNull(seekRange).toSet()
+        val changed = ranges - lastRanges
+        lastRanges = ranges
         return changed.toList()
     }
 
@@ -35,6 +33,6 @@ internal class SkipPrefetch {
 
     fun clear() {
         resetPosition()
-        lastOffsets = emptySet()
+        lastRanges = emptySet()
     }
 }

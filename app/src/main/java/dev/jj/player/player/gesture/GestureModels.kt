@@ -53,8 +53,6 @@ data class PlaybackSnapshot(
     val panY: Float
 )
 
-data class DoubleTapSeekResult(val positionMs: Long, val needsExactCommit: Boolean = false)
-
 interface GestureCallback {
     fun onToggleOverlay()
     fun onRevertOverlayToggle()
@@ -65,9 +63,6 @@ interface GestureCallback {
     fun onSeekCommit(targetMs: Long)
     fun onSeekCancel(startPositionMs: Long)
     fun onDoubleTapSeek(targetMs: Long): Long
-    fun onDoubleTapSeek(targetMs: Long, chaining: Boolean): DoubleTapSeekResult =
-        DoubleTapSeekResult(onDoubleTapSeek(targetMs))
-    fun onDoubleTapChainEnd(targetMs: Long) = Unit
     fun onVerticalGestureStart()
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)

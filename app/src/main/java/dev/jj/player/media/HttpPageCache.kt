@@ -151,32 +151,54 @@ internal class HttpPageCache(
         for (first in offsets.map { it / PAGE_SIZE }.distinct().take(64)) {
             val last = minOf(first + anchorPages - 1, (length - 1) / PAGE_SIZE)
             requestedAnchors.addAll(first..last)
-            background.execute {
-                var cursor = first
-                while (cursor <= last) {
-                    val range = synchronized(lock) {
-                        try {
-                            while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
-                        } catch (_: InterruptedException) {
-                            return@execute
-                        }
-                        if (closed) return@execute
-                        for (index in cursor..last) pages.remove(index)?.let { anchors[index] = it }
-                        val missing = (cursor..last).dropWhile { it in anchors || it in loading }
-                            .takeWhile { it !in anchors && it !in loading }
-                        if (missing.isEmpty()) return@execute
-                        missing.forEach { loading[it] = CompletableFuture() }
-                        missing.first()..missing.last()
-                    }
+            prefetchPages(first, last, pin = true)
+        }
+    }
+
+    /** Warm inclusive GOP byte ranges in the playback window. */
+    fun prefetchRanges(ranges: List<LongRange>) = synchronized(lock) {
+        if (closed || length <= 0) return
+        val lastPage = (length - 1) / PAGE_SIZE
+        for (range in ranges.take(MAX_PREFETCH_RANGES)) {
+            if (range.isEmpty() || range.last < 0L || range.first >= length) continue
+            val first = range.first.coerceAtLeast(0L) / PAGE_SIZE
+            val last = minOf(range.last / PAGE_SIZE, first + MAX_SEEK_RANGE_PAGES - 1, lastPage)
+            prefetchPages(first, last, pin = false)
+        }
+    }
+
+    /** Called under the cache lock to enqueue work before the executor can close. */
+    private fun prefetchPages(first: Long, last: Long, pin: Boolean) {
+        background.execute {
+            var cursor = first
+            while (cursor <= last) {
+                val range = synchronized(lock) {
                     try {
-                        fetchPages(range.first, range.last)
-                    } catch (failure: Exception) {
-                        synchronized(lock) {
-                            for (index in range) loading.remove(index)?.completeExceptionally(failure)
-                        }
+                        while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
+                    } catch (_: InterruptedException) {
+                        return@execute
                     }
-                    cursor = range.last + 1
+                    if (closed) return@execute
+                    if (pin) {
+                        for (index in cursor..last) pages.remove(index)?.let { anchors[index] = it }
+                    }
+                    while (cursor <= last && isPageAvailable(cursor)) cursor++
+                    if (cursor > last) return@execute
+                    var end = cursor
+                    loading[end] = CompletableFuture()
+                    while (end < last && !isPageAvailable(end + 1)) {
+                        loading[++end] = CompletableFuture()
+                    }
+                    cursor..end
                 }
+                try {
+                    fetchPages(range.first, range.last, allowAnchors = pin)
+                } catch (failure: Exception) {
+                    synchronized(lock) {
+                        for (index in range) loading.remove(index)?.completeExceptionally(failure)
+                    }
+                }
+                cursor = range.last + 1
             }
         }
     }
@@ -191,7 +213,7 @@ internal class HttpPageCache(
         return size
     }
 
-    private fun fetchPages(firstPage: Long, lastPage: Long) {
+    private fun fetchPages(firstPage: Long, lastPage: Long, allowAnchors: Boolean = true) {
         val start = firstPage * PAGE_SIZE
         val lastOffset = lastPage * PAGE_SIZE
         val rawEnd = lastOffset + minOf(PAGE_SIZE - 1L, Long.MAX_VALUE - lastOffset)
@@ -246,7 +268,7 @@ internal class HttpPageCache(
                     input.readFully(bytes)
                     synchronized(lock) {
                         if (closed) throw IOException("Media closed")
-                        if (index in requestedAnchors) anchors[index] = bytes else pages[index] = bytes
+                        if (allowAnchors && index in requestedAnchors) anchors[index] = bytes else pages[index] = bytes
                         loading.remove(index)?.complete(bytes)
                         if (loading.isEmpty()) lock.notifyAll()
                     }
@@ -277,6 +299,7 @@ internal class HttpPageCache(
 
     companion object {
         const val PAGE_SIZE = 128 * 1024
+        private const val MAX_PREFETCH_RANGES = 8
         private const val MAX_SEEK_RANGE_PAGES = 32
         const val MAX_SEEK_RANGE_BYTES = MAX_SEEK_RANGE_PAGES * PAGE_SIZE
         private val RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)

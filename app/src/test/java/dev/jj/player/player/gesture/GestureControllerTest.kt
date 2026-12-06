@@ -9,10 +9,7 @@ import kotlin.math.abs
 
 class GestureControllerTest {
 
-    private class RecordingCallback(val resolve: (Long) -> Long = { it }) : GestureCallback {
-        var previewChainedJumps = false
-        val chainingFlags = mutableListOf<Boolean>()
-        val chainCommits = mutableListOf<Long>()
+    private class RecordingCallback(val resolvePreview: (Long) -> Long = { it }) : GestureCallback {
         var toggleOverlayCount = 0
         var revertOverlayToggleCount = 0
         var togglePlayPauseCount = 0
@@ -42,7 +39,7 @@ class GestureControllerTest {
         override fun onSeekPreview(targetMs: Long, precision: PrecisionLevel): Long {
             lastPreviewMs = targetMs
             lastPreviewPrecision = precision
-            return resolve(targetMs)
+            return resolvePreview(targetMs)
         }
         override fun onSeekCommit(targetMs: Long) {
             lastCommitMs = targetMs
@@ -50,12 +47,7 @@ class GestureControllerTest {
         override fun onSeekCancel(startPositionMs: Long) {
             lastCancelMs = startPositionMs
         }
-        override fun onDoubleTapSeek(targetMs: Long): Long = resolve(targetMs).also { doubleTapTargets += it }
-        override fun onDoubleTapSeek(targetMs: Long, chaining: Boolean): DoubleTapSeekResult {
-            chainingFlags += chaining
-            return DoubleTapSeekResult(onDoubleTapSeek(targetMs), previewChainedJumps && chaining)
-        }
-        override fun onDoubleTapChainEnd(targetMs: Long) { chainCommits += targetMs }
+        override fun onDoubleTapSeek(targetMs: Long): Long = targetMs.also { doubleTapTargets += it }
         override fun onVerticalGestureStart() { verticalGestureStartCount++ }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
         override fun onVolumeChanged(level: Float) { lastVolume = level }
@@ -96,55 +88,36 @@ class GestureControllerTest {
     }
 
     @Test
-    fun `rapid double taps preview only chained jumps and commit the last target once`() {
-        val cb = RecordingCallback().apply { previewChainedJumps = true }
+    fun `rapid double taps seek immediately in exact ten second steps`() {
+        val cb = RecordingCallback()
         val ctrl = createController(cb)
-        repeat(4) {
+        val targets = listOf(310_000L, 320_000L, 330_000L)
+        ctrl.onDown(900f, 200f, defaultSnapshot())
+        ctrl.onUp(900f, 200f)
+        for ((index, target) in targets.withIndex()) {
             ctrl.onDown(900f, 200f, defaultSnapshot())
             ctrl.onUp(900f, 200f)
+            assertEquals(index + 1, cb.doubleTapTargets.size)
+            assertEquals(target, cb.doubleTapTargets.last())
         }
 
-        assertEquals(listOf(false, true, true), cb.chainingFlags)
-        assertEquals(listOf(310_000L, 320_000L, 330_000L), cb.doubleTapTargets)
-        assertTrue(cb.chainCommits.isEmpty())
         ctrl.onDoubleTapChainTimeout()
-        ctrl.onCancel()
-        assertEquals(listOf(330_000L), cb.chainCommits)
+        assertEquals(targets, cb.doubleTapTargets)
+        assertNull(cb.lastHud)
         assertEquals(GestureController.State.IDLE, ctrl.state)
     }
 
     @Test
-    fun `an interrupted chain commits a preview before a swipe starts`() {
-        val cb = RecordingCallback().apply { previewChainedJumps = true }
+    fun `reversing a chain starts from the clamped position of the last jump`() {
+        val cb = RecordingCallback()
         val ctrl = createController(cb)
-        repeat(3) {
-            ctrl.onDown(900f, 200f, defaultSnapshot())
-            ctrl.onUp(900f, 200f)
+        val snap = defaultSnapshot(posMs = 80_000L, durationMs = 95_000L)
+        for (x in listOf(900f, 900f, 900f, 900f, 100f, 100f, 900f)) {
+            ctrl.onDown(x, 200f, snap)
+            ctrl.onUp(x, 200f)
         }
-
-        ctrl.onDown(500f, 200f, defaultSnapshot())
-        ctrl.onMove(600f, 200f, defaultSnapshot())
-        assertEquals(listOf(320_000L), cb.chainCommits)
-        assertEquals(420_000L, cb.lastPreviewMs)
-        ctrl.onCancel()
-        assertEquals(320_000L, cb.lastCancelMs)
-        assertEquals(listOf(320_000L), cb.chainCommits)
-    }
-
-    @Test
-    fun `cancelling a chain commits only if its last jump used a preview`() {
-        for (preview in listOf(false, true)) {
-            val cb = RecordingCallback().apply { previewChainedJumps = preview }
-            val ctrl = createController(cb)
-            repeat(3) {
-                ctrl.onDown(900f, 200f, defaultSnapshot())
-                ctrl.onUp(900f, 200f)
-            }
-
-            ctrl.onCancel()
-            ctrl.onDoubleTapChainTimeout()
-            assertEquals(if (preview) listOf(320_000L) else emptyList<Long>(), cb.chainCommits)
-        }
+        assertEquals(listOf(90_000L, 95_000L, 95_000L, 85_000L, 75_000L, 85_000L), cb.doubleTapTargets)
+        assertEquals(GestureHudState.DoubleTapSeek(DoubleTapZone.RIGHT, 10_000L), cb.lastHud)
     }
 
     @Test
@@ -387,7 +360,7 @@ class GestureControllerTest {
     }
 
     @Test
-    fun `swipe HUD and chained double taps show snapped travel from the original position`() {
+    fun `swipe HUD shows snapped preview while chained double taps stay exact`() {
         val cb = RecordingCallback { if (it < 315_000L) 300_000L else 330_000L }
         val ctrl = createController(cb)
         val snap = defaultSnapshot()
@@ -399,8 +372,8 @@ class GestureControllerTest {
             ctrl.onDown(800f, 250f, snap)
             ctrl.onUp(800f, 250f)
         }
-        assertEquals(listOf(300_000L, 330_000L), cb.doubleTapTargets)
-        assertEquals(GestureHudState.DoubleTapSeek(DoubleTapZone.RIGHT, 30_000L), cb.lastHud)
+        assertEquals(listOf(310_000L, 320_000L), cb.doubleTapTargets)
+        assertEquals(GestureHudState.DoubleTapSeek(DoubleTapZone.RIGHT, 20_000L), cb.lastHud)
     }
 
     @Test
