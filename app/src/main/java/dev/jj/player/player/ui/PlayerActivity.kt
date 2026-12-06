@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -119,6 +120,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -257,6 +259,7 @@ class PlayerActivity : ComponentActivity() {
     private var uiAbEndMs by mutableStateOf<Long?>(null)
     private var uiSleepRemainingSec by mutableStateOf<Int?>(null)
     private var sleepTimerJob: Job? = null
+    private var uiResolvedTitle by mutableStateOf<String?>(null)
     private var currentRequest by mutableStateOf<PlayRequest?>(null, referentialEqualityPolicy())
     private var currentSettings by mutableStateOf(AppSettings())
 
@@ -391,8 +394,12 @@ class PlayerActivity : ComponentActivity() {
             }
 
             JJPlayerTheme(themeMode = currentSettings.appTheme) {
+                val displayTitle = uiResolvedTitle
+                    ?.takeIf { it.isNotBlank() && (playerState.uri == null || playerState.uri == currentRequest?.uri) }
+                    ?: UriResolver.fallbackFileName(playerState.uri ?: currentRequest?.uri, playerState.title.ifBlank { currentRequest?.title })
                 PlayerGestureScreen(
                     state = playerState,
+                    displayTitle = displayTitle,
                     request = currentRequest,
                     engine = engine,
                     appSettings = currentSettings,
@@ -642,6 +649,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun prepareAndOpen(request: PlayRequest) {
         currentRequest = request
+        uiResolvedTitle = UriResolver.fallbackFileName(request.uri, request.title)
         uiPlaylist = null
         uiResumePrompt = null
         uiAbStartMs = null
@@ -707,7 +715,18 @@ class PlayerActivity : ComponentActivity() {
         val aspectMode = saved?.aspectMode?.let { AspectMode.fromNameOrDefault(it) }
             ?: AspectMode.fromNameOrDefault(settings.defaultAspectMode)
         val rate = saved?.playbackRate ?: 1f
-        val title = request.title ?: request.uri.lastPathSegment ?: request.uri.toString()
+        val title = UriResolver.fallbackFileName(request.uri, request.title)
+        uiResolvedTitle = title
+        if (request.uri.scheme.equals("content", ignoreCase = true)) {
+            lifecycleScope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    UriResolver.resolveFileName(this@PlayerActivity, request.uri, request.title)
+                }
+                if (currentRequest === request && resolved.isNotBlank()) {
+                    uiResolvedTitle = resolved
+                }
+            }
+        }
 
         suspend fun prepareSubtitles() = withContext(Dispatchers.IO) {
             val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
@@ -1090,10 +1109,13 @@ class PlayerActivity : ComponentActivity() {
         val uri = state.uri ?: return
         val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }?.id ?: -1
         val selectedSub = if (state.subtitlesExplicitlyDisabled) SUBTITLES_DISABLED else state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
+        val resolvedTitle = uiResolvedTitle
+            ?.takeIf { it.isNotBlank() && uri == currentRequest?.uri }
+            ?: UriResolver.fallbackFileName(uri, state.title)
         saveScope.launch {
             repository.saveProgress(
                 uri = uri,
-                title = state.title.ifBlank { uri.lastPathSegment ?: uri.toString() },
+                title = resolvedTitle,
                 durationMs = state.durationMs,
                 positionMs = state.positionMs,
                 decoderMode = state.requestedDecoderMode,
@@ -1181,6 +1203,7 @@ class PlayerActivity : ComponentActivity() {
 @Composable
 private fun PlayerGestureScreen(
     state: PlayerState,
+    displayTitle: String,
     request: PlayRequest?,
     engine: PlayerEngine?,
     appSettings: AppSettings,
@@ -1749,160 +1772,178 @@ private fun PlayerGestureScreen(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))))
                 )
             }
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (showControls) {
-                    val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = state.title,
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall.copy(shadow = playerOverlayTextShadow),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(start = 4.dp)
-                        )
-                        PlayerActionPill {
+                val sideInset = maxWidth * 0.10f
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (showControls) {
+                        val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = sideInset, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
-                                text = state.requestedDecoderMode.label,
+                                text = displayTitle,
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { overlayInteractionTick++; showDecoderDialog = true }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    shadow = playerOverlayTextShadow
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            IconButton(
-                                modifier = Modifier.size(46.dp),
-                                onClick = { overlayInteractionTick++; showSpuDialog = true }
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Subtitles,
-                                        contentDescription = stringResource(R.string.subtitles),
-                                        tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f),
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                    if (subtitleActive) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .size(8.dp, 2.dp)
-                                                .background(Color.White, CircleShape)
+                            PlayerActionPill {
+                                Text(
+                                    text = state.requestedDecoderMode.label,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { overlayInteractionTick++; showDecoderDialog = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                                IconButton(
+                                    modifier = Modifier.size(46.dp),
+                                    onClick = { overlayInteractionTick++; showSpuDialog = true }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Subtitles,
+                                            contentDescription = stringResource(R.string.subtitles),
+                                            tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f),
+                                            modifier = Modifier.size(26.dp)
                                         )
+                                        if (subtitleActive) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .size(8.dp, 2.dp)
+                                                    .background(Color.White, CircleShape)
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
-                                overlayInteractionTick++
-                                showAudioDialog = true
-                            }
-                            PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
-                                overlayInteractionTick++
-                                showInfoDialog = true
-                            }
-                            PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
-                                overlayInteractionTick++
-                                showToolsDialog = true
+                                PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
+                                    overlayInteractionTick++
+                                    showAudioDialog = true
+                                }
+                                PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
+                                    overlayInteractionTick++
+                                    showInfoDialog = true
+                                }
+                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                                    overlayInteractionTick++
+                                    showToolsDialog = true
+                                }
                             }
                         }
                     }
-                }
-                Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
 
-                val bottomInfoMsg = if (isScrubbing && scrubPrecision != PrecisionLevel.NORMAL) {
-                    scrubPrecision.label
-                } else {
-                    transientInfoMsg
-                }
-                if (!inPipMode && bottomInfoMsg != null) {
-                    PlayerInfoPill(
-                        label = bottomInfoMsg,
-                        modifier = Modifier.padding(bottom = if (showSeekBar) 4.dp else 64.dp)
-                    )
-                }
-
-                BottomSeekBarContainer(
-                    visible = showSeekBar,
-                    canScrub = showControls && canJump && activeSeekHud == null,
-                    onTrackWidthChanged = { seekBarWidthPx = it },
-                    displayPosMs = displayPosMs,
-                    durationMs = state.durationMs,
-                    showRemainingTime = showRemainingTime,
-                    isScrubbing = isScrubbing,
-                    activeSeekHud = activeSeekHud,
-                    canJump = canJump,
-                    onJump = { showTimeDialog = true },
-                    onToggleRemainingTime = {
-                        overlayInteractionTick++
-                        showRemainingTime = !showRemainingTime
-                    },
-                    onScrubStart = { startTarget ->
-                        overlayInteractionTick++
-                        seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
-                        isScrubbing = true
-                        scrubPrecision = PrecisionLevel.NORMAL
-                        startSeekPreview(fromBar = true)
-                        scrubPositionMs = updateSeekPreview(startTarget)
-                    },
-                    onScrubMove = { target, precision, precisionChanged ->
-                        overlayInteractionTick++
-                        scrubPrecision = precision
-                        scrubPositionMs = updateSeekPreview(target)
-                        if (precisionChanged) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        }
-                    },
-                    onScrubFinish = { finalTarget ->
-                        overlayInteractionTick++
-                        isScrubbing = false
-                        finishSeekPreview(finalTarget)
-                        scrubPrecision = PrecisionLevel.NORMAL
-                    },
-                    onScrubCancel = {
-                        isScrubbing = false
-                        scrubPrecision = PrecisionLevel.NORMAL
-                        revertSeekPreview(seekBarStartMs)
+                    val bottomInfoMsg = if (isScrubbing && scrubPrecision != PrecisionLevel.NORMAL) {
+                        scrubPrecision.label
+                    } else {
+                        transientInfoMsg
                     }
-                )
-                if (showControls) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PlayerStatusBadges(
-                            abStartMs = abStartMs,
-                            abEndMs = abEndMs,
-                            sleepTimerRemainingSec = sleepTimerRemainingSec,
-                            playbackRate = state.playbackRate,
-                            modifier = Modifier.weight(1f)
+                    if (!inPipMode && bottomInfoMsg != null) {
+                        PlayerInfoPill(
+                            label = bottomInfoMsg,
+                            modifier = Modifier.padding(bottom = if (showSeekBar) 4.dp else 64.dp)
                         )
-                        PlayerActionPill {
-                            PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sideInset),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BottomSeekBarContainer(
+                            visible = showSeekBar,
+                            canScrub = showControls && canJump && activeSeekHud == null,
+                            onTrackWidthChanged = { seekBarWidthPx = it },
+                            displayPosMs = displayPosMs,
+                            durationMs = state.durationMs,
+                            showRemainingTime = showRemainingTime,
+                            isScrubbing = isScrubbing,
+                            activeSeekHud = activeSeekHud,
+                            canJump = canJump,
+                            onJump = { showTimeDialog = true },
+                            onToggleRemainingTime = {
                                 overlayInteractionTick++
-                                isLocked = true
+                                showRemainingTime = !showRemainingTime
+                            },
+                            onScrubStart = { startTarget ->
+                                overlayInteractionTick++
+                                seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
+                                isScrubbing = true
+                                scrubPrecision = PrecisionLevel.NORMAL
+                                startSeekPreview(fromBar = true)
+                                scrubPositionMs = updateSeekPreview(startTarget)
+                            },
+                            onScrubMove = { target, precision, precisionChanged ->
+                                overlayInteractionTick++
+                                scrubPrecision = precision
+                                scrubPositionMs = updateSeekPreview(target)
+                                if (precisionChanged) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            },
+                            onScrubFinish = { finalTarget ->
+                                overlayInteractionTick++
+                                isScrubbing = false
+                                finishSeekPreview(finalTarget)
+                                scrubPrecision = PrecisionLevel.NORMAL
+                            },
+                            onScrubCancel = {
+                                isScrubbing = false
+                                scrubPrecision = PrecisionLevel.NORMAL
+                                revertSeekPreview(seekBarStartMs)
                             }
-                            PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
-                                overlayInteractionTick++
-                                onEnterPip()
-                            }
-                            PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
-                                overlayInteractionTick++
-                                onCycleAspect()
-                            }
-                            PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
-                                overlayInteractionTick++
-                                onToggleRotation()
+                        )
+                        if (showControls) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PlayerStatusBadges(
+                                    abStartMs = abStartMs,
+                                    abEndMs = abEndMs,
+                                    sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                    playbackRate = state.playbackRate,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                PlayerActionPill {
+                                    PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
+                                        overlayInteractionTick++
+                                        isLocked = true
+                                    }
+                                    PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
+                                        overlayInteractionTick++
+                                        onEnterPip()
+                                    }
+                                    PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
+                                        overlayInteractionTick++
+                                        onCycleAspect()
+                                    }
+                                    PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
+                                        overlayInteractionTick++
+                                        onToggleRotation()
+                                    }
+                                }
                             }
                         }
                     }
@@ -2121,7 +2162,7 @@ private fun PlayerGestureScreen(
                 } ?: "없음"
                 Text(
                     text = buildString {
-                        appendLine("제목: ${state.title}")
+                        appendLine("제목: $displayTitle")
                         appendLine(requested)
                         appendLine(active)
                         appendLine(output)

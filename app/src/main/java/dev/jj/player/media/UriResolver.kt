@@ -6,11 +6,111 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import java.io.File
 
 object UriResolver {
 
     private val deviceVolumes = setOf("internal", "external", "external_primary")
+    private val docIdPrefixRegex = Regex("^[A-Za-z0-9._-]+:")
+    private val fileExtensionRegex = Regex(".+\\.[A-Za-z0-9]{2,5}$")
+
+    fun resolveFileName(context: Context, uri: Uri, fallbackTitle: String? = null): String {
+        val displayName = if (uri.scheme.equals("content", ignoreCase = true)) {
+            queryDisplayName(context, uri) ?: resolveLocalFile(context, uri)?.name
+        } else {
+            null
+        }
+        return resolveFileNameFromParts(
+            scheme = uri.scheme,
+            path = uri.path,
+            lastPathSegment = uri.lastPathSegment,
+            displayName = displayName,
+            fallbackTitle = fallbackTitle,
+            rawUri = uri.toString()
+        )
+    }
+
+    fun fallbackFileName(uri: Uri?, fallbackTitle: String? = null): String {
+        if (uri == null) return sanitizeTitle(fallbackTitle).orEmpty()
+        return resolveFileNameFromParts(
+            scheme = uri.scheme,
+            path = uri.path,
+            lastPathSegment = uri.lastPathSegment,
+            displayName = null,
+            fallbackTitle = fallbackTitle,
+            rawUri = uri.toString()
+        )
+    }
+
+    internal fun resolveFileNameFromParts(
+        scheme: String?,
+        path: String?,
+        lastPathSegment: String?,
+        displayName: String?,
+        fallbackTitle: String?,
+        rawUri: String
+    ): String {
+        stripPath(displayName)?.let { return it }
+
+        if (scheme.equals("file", ignoreCase = true)) {
+            stripPath(path)?.let { return it }
+        }
+
+        val uriCandidate = if (scheme.equals("content", ignoreCase = true)) {
+            stripContentPrefixAndPath(lastPathSegment)
+        } else {
+            stripPath(lastPathSegment)
+        }
+
+        if (uriCandidate != null && fileExtensionRegex.matches(uriCandidate)) {
+            return uriCandidate
+        }
+
+        sanitizeTitle(fallbackTitle)?.let { return it }
+        uriCandidate?.let { return it }
+        return rawUri
+    }
+
+    private fun sanitizeTitle(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val cleaned = if (trimmed.contains('/') || trimmed.contains('\\') ||
+            trimmed.startsWith("primary:", ignoreCase = true) ||
+            trimmed.startsWith("raw:", ignoreCase = true) ||
+            trimmed.startsWith("home:", ignoreCase = true)
+        ) {
+            stripContentPrefixAndPath(trimmed)
+        } else {
+            trimmed
+        }
+        return cleaned?.takeIf { it.isNotBlank() }
+    }
+
+    private fun stripContentPrefixAndPath(value: String?): String? {
+        val trimmed = value?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val withoutPrefix = docIdPrefixRegex.replaceFirst(trimmed, "")
+        return stripPath(withoutPrefix)
+    }
+
+    private fun stripPath(value: String?): String? {
+        val trimmed = value?.trim()?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() } ?: return null
+        val name = trimmed.substringAfterLast('/').substringAfterLast('\\').trim()
+        return name.takeIf { it.isNotBlank() }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        val projection = arrayOf(OpenableColumns.DISPLAY_NAME)
+        return runCatching {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val colIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (colIdx >= 0) cursor.getString(colIdx)?.takeIf { it.isNotBlank() } else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
 
     fun isOnDeviceStorage(uri: Uri): Boolean {
         if (uri.scheme != "content") return uri.scheme == "file"
