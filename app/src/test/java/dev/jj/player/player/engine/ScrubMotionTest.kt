@@ -1,6 +1,7 @@
 package dev.jj.player.player.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScrubMotionTest {
@@ -96,5 +97,74 @@ class ScrubMotionTest {
         scrub.move(120, 100, true)
         scrub.commit(100)
         assertEquals(listOf(100L to true, 100L to false), seeks)
+    }
+
+    @Test
+    fun backwardDragSubmitsDistinctIntermediateFramesAcrossOneLongGop() {
+        scrub.begin(false)
+        scrub.move(12_000, 12_000, false)
+        for (target in listOf(11_400L, 10_400L, 10_000L, 9_300L, 8_000L, 7_400L)) {
+            val nearest = if (target > 9_000) 12_000L else 6_000L
+            scrub.move(target, nearest, false, true, seeks.last().first, 6_000, followingSyncMs = 12_000)
+        }
+        assertEquals(6, seeks.size)
+        assertTrue(seeks.zipWithNext().all { (before, after) -> after.first < before.first })
+        assertTrue(seeks.drop(1).all { !it.second })
+        assertEquals(7_400L, seeks.last().first)
+    }
+
+    @Test
+    fun matchedReverseFrameLatencyControlsNextGopBudgetDespiteQueuedMoves() {
+        fun crossGop(latency: Long): Long {
+            scrub.begin(false)
+            scrub.move(8_850, 9_000, false, nowMs = 100)
+            scrub.move(7_400, 6_000, false, displayedMs = 9_000, precedingSyncMs = 6_000, nowMs = 110)
+            scrub.move(6_900, 6_000, false, displayedMs = 9_000, precedingSyncMs = 6_000, nowMs = 120)
+            scrub.observeFrame(7_198, 110 + latency, 34, lowResolution = false)
+            scrub.move(1_400, 0, false, displayedMs = 7_198, precedingSyncMs = 0, nowMs = 250)
+            scrub.end()
+            return seeks.last().first
+        }
+        assertEquals(1_400L, crossGop(20))
+        assertEquals(660L, crossGop(105))
+    }
+
+    @Test
+    fun leadUsesMeasuredLatencyAndDropsOnReversalDwellAndRelease() {
+        scrub.begin(true)
+        scrub.move(1_000, null, false, nowMs = 100)
+        scrub.move(1_200, null, false, nowMs = 110)
+        scrub.observeFrame(1_200, 140, 34, false)
+        assertEquals(2_600L, scrub.predictedPosition(2_000, 150, 8_000, false))
+        assertEquals(2_200L, scrub.predictedPosition(2_000, 150, 2_200, false))
+        assertEquals(1_100L, scrub.predictedPosition(1_100, 150, 8_000, false))
+        scrub.move(2_000, 0, false, displayedMs = 1_200, precedingSyncMs = 0, nowMs = 150, aimMs = 2_600)
+        scrub.settle()
+        assertEquals(2_000L to false, seeks.last())
+        assertEquals(2_100L, scrub.predictedPosition(2_100, 160, 8_000, false))
+        scrub.commit(2_000, syncMs = 0, displayedMs = 2_000, nowMs = 165)
+        assertEquals(2_000L to false, seeks.last())
+    }
+
+    @Test
+    fun reversePredictionClampsAtStartAndNeverSubmitsAForwardSync() {
+        scrub.begin(true)
+        scrub.move(4_000, 6_000, false, displayedMs = 4_100, precedingSyncMs = 0, nowMs = 100)
+        assertTrue(seeks.isEmpty())
+        scrub.move(3_700, 6_000, false, displayedMs = 4_100, precedingSyncMs = 0, nowMs = 110)
+        assertEquals(0L, scrub.predictedPosition(700, 120, 8_000, false))
+        scrub.move(700, 0, false, displayedMs = 4_100, precedingSyncMs = 0, nowMs = 120, aimMs = 0)
+        assertEquals(0L to true, seeks.last())
+        scrub.commit(700)
+        assertEquals(700L to false, seeks.last())
+    }
+
+    @Test
+    fun firstMoveContinuesFromDisplayedFrameAndReleaseKeepsItsExactSeek() {
+        scrub.begin(true)
+        scrub.move(4_100, 6_000, false, displayedMs = 4_000, precedingSyncMs = 0, nowMs = 100)
+        scrub.move(4_200, 6_000, false, displayedMs = 4_100, precedingSyncMs = 0, nowMs = 110)
+        scrub.commit(4_200, syncMs = 6_000, displayedMs = 4_100, nowMs = 115)
+        assertEquals(listOf(4_100L to false, 4_200L to false), seeks)
     }
 }

@@ -184,6 +184,7 @@ internal class ExoPlayerEngine(
 
     private object CachedMedia
 
+    @OptIn(androidx.media3.common.util.ExperimentalApi::class)
     private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
         @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
         @Volatile var subtitleDelayUs: Long = 0L
@@ -363,8 +364,10 @@ internal class ExoPlayerEngine(
         pause = player::pause,
         play = player::play,
         setScrubbing = { enabled ->
-            built.renderers.fastPollUntilMs = if (enabled) Long.MAX_VALUE else SystemClock.elapsedRealtime() + 450
-            if (!enabled) handler.removeCallbacks(settleScrub)
+            if (!enabled) {
+                built.renderers.fastPollUntilMs = SystemClock.elapsedRealtime() + 450
+                handler.removeCallbacks(settleScrub)
+            }
             if (Build.VERSION.SDK_INT >= 35) {
                 output?.frame?.requestedFrameRate = if (enabled) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                     else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
@@ -378,6 +381,9 @@ internal class ExoPlayerEngine(
     private var volumePercent = 100
     @Volatile private var benchScrubbing = false
     @Volatile private var liveFrameMs = C.TIME_UNSET
+    private data class ScrubFrame(val positionMs: Long, val timeMs: Long)
+    @Volatile private var scrubFrame: ScrubFrame? = null
+    private var observedFrame: ScrubFrame? = null
     @Volatile private var benchAwaitingResume = false
     private var resumeOnForeground = false
     private var resumeAfterPreview = false
@@ -405,6 +411,9 @@ internal class ExoPlayerEngine(
         player.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
             val ptsMs = presentationTimeUs / 1_000L
             liveFrameMs = ptsMs
+            if (built.renderers.fastPollUntilMs == Long.MAX_VALUE) {
+                scrubFrame = ScrubFrame(ptsMs, SystemClock.elapsedRealtime())
+            }
             if (BuildConfig.DEBUG) {
                 val now = SystemClock.elapsedRealtime()
                 if (benchScrubbing) {
@@ -840,22 +849,36 @@ internal class ExoPlayerEngine(
             benchAwaitingResume = false
             Log.d("JJScrubBench", "begin t=${SystemClock.elapsedRealtime()}")
         }
-        scrubPlayback.begin(player.playWhenReady)
+        if (!scrubPlayback.isActive) {
+            scrubFrame = null
+            observedFrame = null
+            built.renderers.fastPollUntilMs = Long.MAX_VALUE
+            scrubPlayback.begin(player.playWhenReady)
+        }
     }
 
     fun scrubTo(target: Long, snap: Boolean): Long {
         if (!scrubPlayback.isActive) return target
-        val samples = videoSyncSamples(target)
+        val now = SystemClock.elapsedRealtime()
+        val playback = state.value
+        val video = playback.videoMeta
+        val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
+        val frame = scrubFrame
+        if (frame != null && frame !== observedFrame) {
+            val fps = video?.sourceFps?.takeIf { it > 0 } ?: 30.0
+            scrubPlayback.observeFrame(frame.positionMs, frame.timeMs, (1_000 / fps).toLong() + 1, lowResolution)
+            observedFrame = frame
+        }
+        val aim = if (snap) target else scrubPlayback.predictedPosition(target, now, playback.durationMs, lowResolution)
+        val samples = videoSyncSamples(aim)
         val sync = samples?.nearestMs
         val position = if (snap) sync ?: target else target
         if (BuildConfig.DEBUG) {
             Log.d("JJScrubBench", "input target=$position t=${SystemClock.elapsedRealtime()}")
         }
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
-        val video = state.value.videoMeta
-        val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
         scrubPlayback.move(target, sync, snap, lowResolution, liveFrameMs.takeUnless { it == C.TIME_UNSET },
-            samples?.precedingMs, SystemClock.elapsedRealtime())
+            samples?.precedingMs, now, if (samples == null) target else aim, samples?.followingMs)
         handler.removeCallbacks(settleScrub)
         if (!snap) handler.postDelayed(settleScrub, 140)
         return position

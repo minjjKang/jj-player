@@ -42,7 +42,7 @@ internal class ScrubKeyframes(
     @Volatile
     private var index: Index? = null
 
-    data class SyncSamples(val precedingMs: Long, val nearestMs: Long)
+    data class SyncSamples(val precedingMs: Long, val nearestMs: Long, val followingMs: Long)
 
     fun nearestMs(positionMs: Long, videoTrack: Int = 0) = samples(positionMs, videoTrack)?.nearestMs
 
@@ -61,7 +61,7 @@ internal class ScrubKeyframes(
         val after = points.second.timeUs
         val nearest = if (timeUs - before <= after - timeUs) before else after
         // Round up so a millisecond seek never falls just before the chosen sync sample.
-        return SyncSamples((before + 999L) / 1_000L, (nearest + 999L) / 1_000L)
+        return SyncSamples((before + 999L) / 1_000L, (nearest + 999L) / 1_000L, (after + 999L) / 1_000L)
     }
 
     fun seekOffset(positionMs: Long, fast: Boolean): Long? {
