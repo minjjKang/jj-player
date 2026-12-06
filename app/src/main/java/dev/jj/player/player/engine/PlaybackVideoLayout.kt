@@ -15,6 +15,8 @@ import androidx.media3.ui.SubtitleView
 import dev.jj.player.subtitle.ass.AssCuePayload
 import dev.jj.player.subtitle.ass.AssFontResolver
 import dev.jj.player.subtitle.ass.AssSubtitleView
+import dev.jj.player.subtitle.ass.LibassRenderWorker
+import dev.jj.player.subtitle.ass.LibassSubtitleOverlay
 import java.io.File
 import org.videolan.libvlc.util.VLCVideoLayout
 
@@ -29,6 +31,10 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         private var assFonts: AssFontResolver? = null
         private var assPositionUs: () -> Long = { 0L }
         private var assPlaying: () -> Boolean = { false }
+        private var nativeView: LibassSubtitleOverlay? = null
+        private var storageWidth = 0
+        private var storageHeight = 0
+        private var lastCues: List<Cue> = emptyList()
 
         fun applySubtitleStyle(config: VlcEngineConfig) {
             subtitleConfig = config
@@ -36,6 +42,8 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         }
 
         fun showCues(cues: List<Cue>) {
+            lastCues = cues
+            if (nativeView != null) return
             val ass = cues.mapNotNull(AssCuePayload::decode)
             if (ass.isNotEmpty()) {
                 subtitles?.setCues(emptyList())
@@ -76,6 +84,34 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
 
         fun invalidateAssPosition() {
             assView?.invalidate()
+            nativeView?.resetFrame()
+        }
+
+        fun nativeTrack(worker: LibassRenderWorker?, key: String?) {
+            val old = nativeView
+            if (key != null && worker != null && worker.canRender(key)) {
+                if (old?.worker === worker && old.key == key) {
+                    old.requestFrame()
+                    return
+                }
+                old?.let(frame::removeView)
+                assView?.show(emptyList())
+                subtitles?.setCues(emptyList())
+                nativeView = LibassSubtitleOverlay(frame.context, worker, key, assPositionUs, assPlaying).also {
+                    it.storageSize(storageWidth, storageHeight)
+                    frame.addView(it, FrameLayout.LayoutParams(-1, -1))
+                }
+            } else if (old != null) {
+                frame.removeView(old)
+                nativeView = null
+                showCues(lastCues)
+            }
+        }
+
+        fun storageSize(width: Int, height: Int) {
+            storageWidth = width
+            storageHeight = height
+            nativeView?.storageSize(width, height)
         }
 
         private fun configureSubtitleView(view: SubtitleView, config: VlcEngineConfig) {

@@ -3,12 +3,26 @@ package dev.jj.player.player.engine
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
+import androidx.media3.common.C
+import androidx.media3.common.Tracks
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
 
 internal object ExoSubtitleSupport {
+    @OptIn(UnstableApi::class)
+    fun selectedAssKey(tracks: Tracks, disabled: Boolean): String? {
+        if (disabled) return null
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: continue
+            val format = group.getTrackFormat(index)
+            return format.id.takeIf { format.codecs == MimeTypes.TEXT_SSA || format.sampleMimeType == MimeTypes.TEXT_SSA }
+        }
+        return null
+    }
+
     private val mimeByExtension = mapOf(
         "ass" to MimeTypes.TEXT_SSA,
         "ssa" to MimeTypes.TEXT_SSA,

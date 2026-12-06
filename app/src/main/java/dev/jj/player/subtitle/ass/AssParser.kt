@@ -199,7 +199,7 @@ internal class AssParser(private val fontSource: String? = null) {
 
         internal fun format(value: String) = value.split(',').map { it.trim().lowercase(Locale.ROOT) }
 
-        private fun timeUs(value: String?): Long? {
+        internal fun timeUs(value: String?): Long? {
             val match = timecode.matchEntire(value?.trim() ?: return null) ?: return null
             val (h, m, s, cs) = match.destructured
             return (h.toLong() * 3600 + m.toLong() * 60 + s.toLong()) * 1_000_000 + cs.toLong() * 10_000

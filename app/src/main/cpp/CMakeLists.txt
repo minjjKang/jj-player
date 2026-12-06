@@ -9,3 +9,9 @@ target_link_options(jj_vlc_diagnostics PRIVATE
     "-Wl,-z,common-page-size=16384"
 )
 target_link_libraries(jj_vlc_diagnostics PRIVATE dl log)
+
+add_library(jj_libass SHARED libass_renderer.c)
+target_compile_features(jj_libass PRIVATE c_std_11)
+target_compile_options(jj_libass PRIVATE -Wall -Wextra -Werror)
+target_link_options(jj_libass PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+target_link_libraries(jj_libass PRIVATE dl log jnigraphics)

@@ -5,6 +5,8 @@ import androidx.media3.common.C
 import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorInput
@@ -17,6 +19,7 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.CueDecoder
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleExtractor
+import dev.jj.player.player.engine.ExoSubtitleSupport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,7 +66,17 @@ class AssMedia3Test {
         for (codec in listOf("S_TEXT/ASS", "S_TEXT/SSA")) {
             val output = RecordingOutput()
             val extractor = MatroskaExtractor(NonAssSubtitleParserFactory)
-            extractor.init(EmbeddedAssExtractorOutput(output))
+            val packets = mutableListOf<MatroskaAssChunk>()
+            extractor.init(EmbeddedAssExtractorOutput(output, object : EmbeddedAssSink {
+                override fun header(key: String, bytes: ByteArray) {
+                    assertEquals("1", key)
+                    assertEquals(AssMedia3Test.header, bytes.decodeToString())
+                }
+                override fun chunk(key: String, sample: MatroskaAssChunk) {
+                    assertEquals("1", key)
+                    packets += sample
+                }
+            }))
             try {
                 readAll(extractor, matroskaSample(codec))
                 assertMedia3Format(output.format)
@@ -74,9 +87,41 @@ class AssMedia3Test {
                 assertEquals(2_340_000L, timed.durationUs)
                 assertStyledPayload(payload(timed), 5_100_000L, 7_440_000L)
                 assertEquals(10_000L, output.samples.last().durationUs)
+                assertEquals(listOf(5100L, 8000L), packets.map { it.startMs })
+                assertEquals(listOf(2340L, 10L), packets.map { it.durationMs })
+                assertEquals("1,3,Default,,0,0,0,,$styledText", packets.first().bytes.decodeToString())
             } finally {
                 extractor.release()
             }
+        }
+    }
+
+    @Test
+    fun nativePacketsKeepCommasAndUseBoundedMissingDuration() {
+        val raw = "7,2,Default,,1,0,0,,text, with, commas"
+        for (prefix in listOf("", "Dialogue: 0:00:00.00,,")) {
+            val packet = requireNotNull(MatroskaAssChunk.parse(prefix + raw + "\u0000padding", 100_000))
+            assertEquals(raw, packet.bytes.decodeToString())
+            assertEquals(100L, packet.startMs)
+            assertEquals(3000L, packet.durationMs)
+        }
+        assertEquals(null, MatroskaAssChunk.parse("Dialogue: broken", 0))
+    }
+
+    @Test
+    fun nativeSelectionUsesTheSelectedTextFormatIdAcrossTrackSwitches() {
+        val text = listOf("1" to MimeTypes.TEXT_SSA, "2" to MimeTypes.TEXT_SSA,
+            "ext:0" to MimeTypes.TEXT_SSA, "ext:1" to MimeTypes.APPLICATION_SUBRIP)
+        for (selected in -1..3) {
+            val groups = text.mapIndexed { index, (id, codec) ->
+                val format = Format.Builder().setId(id).setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
+                    .setCodecs(codec).build()
+                Tracks.Group(TrackGroup(id, format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(index == selected))
+            }
+            val tracks = Tracks(groups)
+            assertEquals(text.getOrNull(selected)?.takeIf { it.second == MimeTypes.TEXT_SSA }?.first,
+                ExoSubtitleSupport.selectedAssKey(tracks, false))
+            assertEquals(null, ExoSubtitleSupport.selectedAssKey(tracks, true))
         }
     }
 
