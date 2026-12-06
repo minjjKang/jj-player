@@ -127,11 +127,13 @@ class GestureController(
                         ratioX <= config.leftZoneEndRatio && config.enableBrightness -> {
                             state = State.BRIGHTNESS
                             verticalStartValue = if (snapshot.brightnessLevel < 0f) 0.5f else snapshot.brightnessLevel
+                            callback.onVerticalGestureStart()
                             updateBrightness(y)
                         }
                         ratioX >= config.rightZoneStartRatio && config.enableVolume -> {
                             state = State.VOLUME
                             verticalStartValue = snapshot.volumeLevel
+                            callback.onVerticalGestureStart()
                             updateVolume(y)
                         }
                         else -> {

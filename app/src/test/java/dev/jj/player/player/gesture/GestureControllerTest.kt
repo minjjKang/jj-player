@@ -15,6 +15,7 @@ class GestureControllerTest {
         var togglePlayPauseCount = 0
         var lockedTapCount = 0
         var seekStartCount = 0
+        var verticalGestureStartCount = 0
         var lastPreviewMs = -1L
         var lastPreviewPrecision: PrecisionLevel? = null
         var lastCommitMs = -1L
@@ -47,6 +48,7 @@ class GestureControllerTest {
             lastCancelMs = startPositionMs
         }
         override fun onDoubleTapSeek(targetMs: Long): Long = resolve(targetMs).also { doubleTapTargets += it }
+        override fun onVerticalGestureStart() { verticalGestureStartCount++ }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
         override fun onVolumeChanged(level: Float) { lastVolume = level }
         override fun onRateOverrideStart(rate: Float) { rateOverrideStarted = rate }
@@ -213,6 +215,7 @@ class GestureControllerTest {
         ctrl.onUp(800f, 250f)
         assertEquals(1, cb.revertOverlayToggleCount)
         assertEquals(listOf(310_000L), cb.doubleTapTargets)
+        assertEquals(0, cb.verticalGestureStartCount)
     }
 
     @Test
@@ -238,10 +241,14 @@ class GestureControllerTest {
         val snap = defaultSnapshot(brightness = 0.2f)
 
         ctrl.onDown(150f, 250f, snap)
+        ctrl.onMove(150f, 249f, snap)
+        assertEquals(0, cb.verticalGestureStartCount)
         ctrl.onMove(150f, 200f, snap)
+        assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(0.45f, cb.lastBrightness, 0.001f)
 
         ctrl.onMove(150f, 300f, snap)
+        assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(-1f, cb.lastBrightness, 0.001f)
         ctrl.onUp(150f, 300f)
     }
@@ -256,14 +263,19 @@ class GestureControllerTest {
         ctrl.onDown(500f, 250f, snap)
         ctrl.onMove(500f, 150f, snap)
         assertEquals(GestureController.State.IDLE, ctrl.state)
+        ctrl.onUp(500f, 150f)
+        assertEquals(0, cb.verticalGestureStartCount)
+        assertEquals(0, cb.toggleOverlayCount)
         assertTrue(cb.lastVolume.isNaN())
 
         // Right zone (x = 800 -> ratio 0.8)
         ctrl.onDown(800f, 300f, snap)
         ctrl.onMove(800f, 250f, snap)
+        assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(1.15f, cb.lastVolume, 0.001f)
 
         ctrl.onMove(800f, 50f, snap)
+        assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(2.0f, cb.lastVolume, 0.001f)
         ctrl.onUp(800f, 50f)
     }

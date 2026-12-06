@@ -192,8 +192,8 @@ private fun VerticalGestureBar(
 ) {
     Box(
         modifier = modifier
-            .width(28.dp)
-            .height(160.dp)
+            .width(42.dp)
+            .height(240.dp)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.24f))
             .background(Color.White.copy(alpha = 0.26f))
@@ -210,7 +210,7 @@ private fun VerticalGestureBar(
             imageVector = icon,
             contentDescription = null,
             tint = if (fraction >= 0.18f) Color(0xFF1A1A1A).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.92f),
-            modifier = Modifier.padding(bottom = 8.dp).size(16.dp)
+            modifier = Modifier.padding(bottom = 12.dp).size(24.dp)
         )
     }
 }

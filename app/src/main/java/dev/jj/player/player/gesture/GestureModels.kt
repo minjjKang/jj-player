@@ -63,6 +63,7 @@ interface GestureCallback {
     fun onSeekCommit(targetMs: Long)
     fun onSeekCancel(startPositionMs: Long)
     fun onDoubleTapSeek(targetMs: Long): Long
+    fun onVerticalGestureStart()
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)
     fun onRateOverrideStart(rate: Float)

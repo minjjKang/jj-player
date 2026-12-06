@@ -68,7 +68,6 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
-import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.asStateFlow
@@ -330,21 +329,19 @@ internal class ExoPlayerEngine(
     private var selectedAssKey: String? = null
     private var fallback: ((DecoderMode?, (PlayerEngine) -> Unit) -> Unit)? = null
     private var retryWithoutPageCache: (() -> Unit)? = null
-    private var anchorMs: Long? = null
-    private var swipeOriginMs: Long? = null
-    private var lastTarget: Long? = null
-    private var lastInputMs = 0L
-    private var lastStep = 0L
-    private var submittedGeneration: Long? = null
-    private var submittedAtMs = 0L
-    @Volatile private var dragging = false
-    private data class ScrubFrame(val positionMs: Long, val releaseMs: Long)
-    @Volatile private var scrubFrame: ScrubFrame? = null
-    private var previewLatencyMs = 48L
-    private var measuredPresentation = false
+    private val scrubPlayback = ScrubPlayback(
+        pause = player::pause,
+        play = player::play,
+        setScrubbing = { enabled ->
+            cache?.scrubbing = enabled
+            player.setScrubbingModeEnabled(enabled)
+        },
+        seek = ::seekTo
+    )
     private var volumePercent = 100
     private var resumeOnForeground = false
-    private var resumeAfterScrub = false
+    private var resumeAfterPreview = false
+    private val playbackRequested get() = if (scrubPlayback.isActive) scrubPlayback.willResume else player.playWhenReady
     private var decoderName: String? = null
     private val sampler = PlaybackDiagnosticsSampler()
     private var lastSampleMs = 0L
@@ -359,18 +356,12 @@ internal class ExoPlayerEngine(
     }
 
     private val resyncSeek = Runnable {
-        if (state.value.uri != null && player.playbackState != Player.STATE_IDLE && !dragging) {
+        if (state.value.uri != null && player.playbackState != Player.STATE_IDLE && !scrubPlayback.isActive) {
             seekTo(currentPositionMs(), fast = false)
         }
     }
 
     init {
-        player.setVideoFrameMetadataListener { presentationUs, releaseNs, _, _ ->
-            if (dragging) {
-                val untilReleaseMs = ((releaseNs - System.nanoTime()) / 1_000_000).coerceIn(0, 50)
-                scrubFrame = ScrubFrame(presentationUs / 1_000, SystemClock.elapsedRealtime() + untilReleaseMs)
-            }
-        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage(config.audioLanguage.ifBlank { null })
             .setPreferredTextLanguage(config.subtitleLanguage.ifBlank { null })
@@ -487,7 +478,7 @@ internal class ExoPlayerEngine(
                 isPlaying = player.isPlaying, positionMs = currentPositionMs(),
                 durationMs = player.duration.coerceAtLeast(0), isSeekable = player.isCurrentMediaItemSeekable,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING,
-                ended = player.playbackState == Player.STATE_ENDED, diagnostics = diagnostics,
+                ended = !scrubPlayback.isActive && player.playbackState == Player.STATE_ENDED, diagnostics = diagnostics,
                 videoMeta = format?.let { f -> VideoTrackMeta(f.sampleMimeType, f.width, f.height,
                     (f.frameRate * 1000).roundToInt(), 1000) }
             )
@@ -596,13 +587,12 @@ internal class ExoPlayerEngine(
                 val directMedia = wrapWithSubtitles(videoBuilder(false))
                 player.setMediaSource(directMedia, currentPositionMs().coerceAtLeast(startPositionMs.coerceAtLeast(0)))
                 player.prepare()
-                player.play()
             }
         } else null
         fallback = { mode, apply ->
             val position = currentPositionMs()
             val current = state.value
-            val resume = if (dragging) resumeAfterScrub else player.playWhenReady
+            val resume = playbackRequested
             val layout = host
             val volume = volumePercent
             val sidecars = discoveredSidecars
@@ -687,12 +677,10 @@ internal class ExoPlayerEngine(
         val builder = activeVideoSourceBuilder ?: return
         if (state.value.uri == null) return
         val position = currentPositionMs()
-        val resume = if (dragging) resumeAfterScrub else player.playWhenReady
         val media = wrapWithSubtitles(builder(cache != null))
         if (forceDecoderReinit) player.stop()
         player.setMediaSource(media, position)
         player.prepare()
-        if (resume) player.play() else player.pause()
     }
 
     override fun attachVideoLayout(layout: PlaybackVideoLayout) {
@@ -745,8 +733,8 @@ internal class ExoPlayerEngine(
     }
 
     override fun onBackground(keepAudioPlaying: Boolean) {
-        val wasPlaying = resumeAfterScrub || (!dragging && player.playWhenReady)
-        endScrub()
+        val wasPlaying = playbackRequested || resumeAfterPreview
+        scrubPlayback.end(resumePlayback = keepAudioPlaying)
         if (!keepAudioPlaying) {
             pause()
             resumeOnForeground = wasPlaying &&
@@ -767,94 +755,48 @@ internal class ExoPlayerEngine(
         it.renderedOutputBufferCount.toLong()
     }
     override fun previewGeneration() = decoderReadyCount()
-    override fun play() = player.play()
+    override fun play() {
+        if (!scrubPlayback.isActive) player.play()
+    }
     override fun pause() {
         resumeOnForeground = false
-        resumeAfterScrub = false
+        resumeAfterPreview = false
+        scrubPlayback.cancelResume()
         player.pause()
     }
-    override fun togglePlayPause() = if (player.playWhenReady) pause() else play()
+    override fun togglePlayPause() = if (playbackRequested) pause() else play()
     override fun pauseForSeekPreview(): Boolean {
-        resumeAfterScrub = resumeAfterScrub || player.playWhenReady
+        if (scrubPlayback.isActive) return scrubPlayback.willResume
+        resumeAfterPreview = resumeAfterPreview || player.playWhenReady
         player.pause()
-        return resumeAfterScrub
+        return resumeAfterPreview
     }
     override fun resumeAfterSeekPreview() {
-        if (resumeAfterScrub) play()
-        resumeAfterScrub = false
+        if (resumeAfterPreview) play()
+        resumeAfterPreview = false
     }
     override fun seekTo(positionMs: Long, fast: Boolean) {
         cache?.let { pages -> keyframes.seekOffset(positionMs, fast)?.let(pages::warmSeek) }
         player.setSeekParameters(if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
-    fun beginScrub(fromBar: Boolean) {
-        endScrub()
-        if (!fromBar) swipeOriginMs = currentPositionMs()
-        resumeAfterScrub = player.playWhenReady
+    fun beginScrub() {
+        scrubPlayback.begin(player.playWhenReady)
     }
 
-    fun scrubTo(target: Long, precise: Boolean, snap: Boolean, commit: Boolean = false): Long {
-        val previous = lastTarget
-        val now = SystemClock.elapsedRealtime()
-        val interval = now - lastInputMs
-        val step = target - (previous ?: target)
-        if (!commit && step != 0L && !dragging) {
-            dragging = true
-            cache?.scrubbing = true
-            player.volume = 0f
-            player.play()
-        }
-        val continuing = !precise && !snap && !commit && interval in 4..80 &&
-            ((step > 0 && lastStep > 0) || (step < 0 && lastStep < 0))
-        val shown = scrubFrame
-        val anchor = anchorMs
-        val presented = shown != null && anchor != null && shown.releaseMs >= submittedAtMs &&
-            abs(shown.positionMs - anchor) <= 250
-        if (presented && !measuredPresentation) {
-            measuredPresentation = true
-            val sample = (shown.releaseMs - submittedAtMs).coerceIn(16, 96)
-            previewLatencyMs = (previewLatencyMs + sample) / 2
-        }
-        val lead = if (continuing) (step * previewLatencyMs / interval).coerceIn(-3_000, 3_000) else 0L
-        val predicted = (target + lead).coerceIn(0, state.value.durationMs)
-        val nearest = keyframes.nearestMs(predicted)?.takeIf { abs(it - target) <= 3_500 }
-            ?: keyframes.nearestMs(target)
-        val sync = nearest?.takeIf { snap || (!precise && abs(it - target) <= 3_500) }
-        val next = sync ?: target
-        val keepAnchorOnCommit = commit && !precise && !snap && anchor != null && abs(anchor - target) <= 3_500
-        val ready = anchor == null || !dragging || commit || presented ||
-            (shown == null && decoderReadyCount() != submittedGeneration) ||
-            now - submittedAtMs >= (previewLatencyMs * 2).coerceIn(64, 128)
-        val keepCurrentFrame = !precise && !snap && !commit && anchor == null &&
-            swipeOriginMs?.let { abs(target - it) < abs(target - next) } == true
-        if (ready && next != anchor && !keepCurrentFrame && !keepAnchorOnCommit) {
-            seekTo(next, fast = !precise && (sync != null || nearest == null))
-            anchorMs = next
-            submittedAtMs = now
-            measuredPresentation = false
-            submittedGeneration = decoderReadyCount()
-        }
-        lastTarget = target
-        lastInputMs = now
-        lastStep = step
-        return if (snap) next else target
+    fun scrubTo(target: Long, snap: Boolean): Long {
+        if (!scrubPlayback.isActive) return target
+        val sync = if (snap) keyframes.nearestMs(target) else null
+        val position = sync ?: target
+        // Media3 coalesces seeks while decoding and retains the most recent requested position.
+        scrubPlayback.preview(position, fast = sync != null)
+        return position
     }
 
-    fun endScrub() {
-        if (dragging) {
-            cache?.scrubbing = false
-            player.volume = volumePercent.coerceAtMost(100) / 100f
-            if (resumeAfterScrub) player.play() else player.pause()
-        }
-        dragging = false
-        anchorMs = null
-        swipeOriginMs = null
-        lastTarget = null
-        lastStep = 0L
-        scrubFrame = null
-        previewLatencyMs = 48L
-        resumeAfterScrub = false
+    fun endScrub(target: Long, snap: Boolean = false) {
+        if (!scrubPlayback.isActive) return
+        val position = if (snap) keyframes.nearestMs(target) ?: target else target
+        scrubPlayback.end(finalPositionMs = position)
     }
 
     override fun seekBy(deltaMs: Long) = seekTo(currentPositionMs() + deltaMs)
@@ -881,7 +823,7 @@ internal class ExoPlayerEngine(
     override fun setSoftwareVolume(percent: Int) {
         volumePercent = percent.coerceIn(0, 200)
         built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
-        if (!dragging) player.volume = volumePercent.coerceAtMost(100) / 100f
+        player.volume = volumePercent.coerceAtMost(100) / 100f
     }
     override fun getSoftwareVolume() = volumePercent
 
@@ -1054,7 +996,7 @@ internal class ExoPlayerEngine(
         activeVideoSourceBuilder = null
         built.renderers.subtitleDelayUs = 0L
         built.renderers.audioDelayUs = 0L
-        endScrub()
+        scrubPlayback.end(resumePlayback = false)
         cache?.close()
         cache = null
         firstFrame.value = false
@@ -1063,7 +1005,7 @@ internal class ExoPlayerEngine(
         handler.removeCallbacks(resyncSeek)
         mutableState.value = PlayerState()
         resumeOnForeground = false
-        resumeAfterScrub = false
+        resumeAfterPreview = false
         player.stop()
         player.clearMediaItems()
         sampler.reset()

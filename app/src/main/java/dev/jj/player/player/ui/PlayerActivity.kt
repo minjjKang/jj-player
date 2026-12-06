@@ -349,15 +349,6 @@ class PlayerActivity : ComponentActivity() {
             val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
             val activeDialog = engine?.activeDialog?.collectAsStateWithLifecycle()?.value
 
-            val keepScreenOn = currentSettings.keepScreenOn && playerState.isPlaying
-            LaunchedEffect(keepScreenOn) {
-                if (keepScreenOn) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-
             LaunchedEffect(playerState.fallbackNotice) {
                 val notice = playerState.fallbackNotice ?: return@LaunchedEffect
                 Toast.makeText(this@PlayerActivity, notice, Toast.LENGTH_SHORT).show()
@@ -419,6 +410,13 @@ class PlayerActivity : ComponentActivity() {
                     volumeController = volumeController,
                     videoLayout = layout,
                     onSystemBarsHide = ::hideSystemBars,
+                    onKeepScreenOnChanged = { keepScreenOn ->
+                        if (keepScreenOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    },
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
                     onSavePlaybackPosition = { engine?.state?.value?.let(::persistCurrentState) },
@@ -1215,6 +1213,7 @@ private fun PlayerGestureScreen(
     volumeController: VolumeController,
     videoLayout: PlaybackVideoLayout,
     onSystemBarsHide: () -> Unit,
+    onKeepScreenOnChanged: (Boolean) -> Unit,
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSavePlaybackPosition: () -> Unit,
@@ -1287,11 +1286,16 @@ private fun PlayerGestureScreen(
     val showControls = overlayVisible && !isLocked && !inPipMode
     val showSeekBar = !isLocked && !inPipMode && (overlayVisible || activeSeekHud != null)
     var seekBarWidthPx by remember { mutableIntStateOf(1) }
-    var isScrubbing by remember(state.uri) { mutableStateOf(false) }
+    var isScrubbing by remember(engine, state.uri) { mutableStateOf(false) }
+    var wasPlayingBeforeScrub by remember(engine, state.uri) { mutableStateOf(false) }
     var seekBarStartMs by remember(state.uri) { mutableLongStateOf(0L) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
     val displayPosMs = if (isScrubbing) scrubPositionMs else activeSeekHud?.targetMs ?: state.positionMs
+    val seeking = isScrubbing || activeSeekHud != null
+    val showPauseButton = if (seeking) wasPlayingBeforeScrub else state.isPlaying
+    val keepScreenOn = appSettings.keepScreenOn && (state.isPlaying || seeking)
+    LaunchedEffect(keepScreenOn) { onKeepScreenOnChanged(keepScreenOn) }
     val previewUri = if (engine is ExoPlayerEngine || inPipMode || isLocked) null else {
         ScrubVideoPreview.sourceFor(state, request?.httpReferer, appSettings.extraLibVlcOptions)
     }
@@ -1331,7 +1335,6 @@ private fun PlayerGestureScreen(
         var submittedFast = false
         var originMs = 0L
         var activePreview: ScrubVideoPreview? = null
-        var pauseJob: Job? = null
         fun submitSeek(targetMs: Long, fast: Boolean) {
             if (engine != null && engine.state.value.uri == uri) {
                 if (activePreview != null && submittedTargetMs == targetMs && submittedFast == fast) return
@@ -1367,19 +1370,9 @@ private fun PlayerGestureScreen(
                 submittedGeneration = null
                 submittedTargetMs = -1L
                 originMs = engine?.currentPositionMs() ?: latestState.positionMs
-                if (activePreview != null && latestState.isPlaying) {
-                    // A tap can seek a running input directly. Pause only if the gesture continues.
-                    pauseJob = scope.launch {
-                        delay(android.view.ViewConfiguration.getTapTimeout().toLong())
-                        if (engine?.state?.value?.uri == uri) engine?.pauseForSeekPreview()
-                    }
-                } else {
-                    engine?.pauseForSeekPreview()
-                }
+                engine?.pauseForSeekPreview()
             },
             resumeAfterPreview = {
-                pauseJob?.cancel()
-                pauseJob = null
                 if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview()
                 handOffPreview()
                 activePreview = null
@@ -1401,8 +1394,9 @@ private fun PlayerGestureScreen(
     }
 
     fun startSeekPreview(fromBar: Boolean = false) {
+        wasPlayingBeforeScrub = engine?.state?.value?.isPlaying == true
         if (engine is ExoPlayerEngine) {
-            engine.beginScrub(fromBar)
+            engine.beginScrub()
             return
         }
         val video = latestState.videoMeta
@@ -1417,20 +1411,18 @@ private fun PlayerGestureScreen(
     }
 
     fun updateSeekPreview(targetMs: Long): Long = if (engine is ExoPlayerEngine) {
-        engine.scrubTo(targetMs, scrubPrecision != PrecisionLevel.NORMAL, snapTrack != null)
+        engine.scrubTo(targetMs, snapTrack != null)
     } else seekScrubber.onUpdate(targetMs)
 
     fun revertSeekPreview(targetMs: Long) {
         if (engine is ExoPlayerEngine) {
-            engine.endScrub()
-            engine.seekTo(targetMs)
+            engine.endScrub(targetMs)
         } else seekScrubber.onRevert(targetMs)
     }
 
     fun finishSeekPreview(targetMs: Long) {
         if (engine is ExoPlayerEngine) {
-            engine.scrubTo(targetMs, scrubPrecision != PrecisionLevel.NORMAL, snapTrack != null, commit = true)
-            engine.endScrub()
+            engine.endScrub(targetMs, snap = snapTrack != null)
         } else seekScrubber.onCommit(targetMs)
         latestOnSavePlaybackPosition()
     }
@@ -1502,6 +1494,13 @@ private fun PlayerGestureScreen(
                     val position = nearestKeyframeMs(targetMs) ?: targetMs
                     if (latestState.isSeekable) engine?.seekTo(position)
                     return position
+                }
+
+                override fun onVerticalGestureStart() {
+                    if (overlayVisible) {
+                        overlayVisible = false
+                        onSystemBarsHide()
+                    }
                 }
 
                 override fun onBrightnessChanged(level: Float) {
@@ -1977,8 +1976,8 @@ private fun PlayerGestureScreen(
                     }
 
                     PlaybackOverlayButton(
-                        icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        label = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
+                        icon = if (showPauseButton) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        label = stringResource(if (showPauseButton) R.string.pause else R.string.play),
                         diameter = 72.dp,
                         iconSize = 40.dp,
                         fillAlpha = 0.42f

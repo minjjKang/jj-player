@@ -34,7 +34,7 @@ import dev.jj.player.player.engine.PlayerState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Decodes drag previews without interrupting the VLC audio and playback session on every move. */
+/** Decodes drag previews independently of the paused VLC playback session. */
 // Constructed by the Compose video layer with its media URI.
 @SuppressLint("ViewConstructor")
 @OptIn(UnstableApi::class)
@@ -68,7 +68,6 @@ internal class ScrubVideoPreview(
     private var lastStepMs = 0L
     private var requestedMs: Long? = null
     private var toleranceUs = 0L
-    private var advancing = false
 
     var aspectMode = AspectMode.FIT
         set(value) {
@@ -133,26 +132,7 @@ internal class ScrubVideoPreview(
         val decoder = player ?: return open(positionMs, precise)
         val duration = decoder.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val predictedMs = (positionMs + leadMs).coerceIn(0, duration)
-        val speed = if (elapsedMs > 0) stepMs.toFloat() / elapsedMs else 0f
-        if (continuing && speed >= 2f && output != null) {
-            val sync = keyframes.nearestMs(predictedMs)
-            if (sync != null) {
-                // Between sync samples a running decoder can display the following real frames
-                // without starting a new long-GOP seek for every pointer event.
-                if (!advancing) {
-                    advancing = true
-                    decoder.setScrubbingModeEnabled(false)
-                    decoder.setPlaybackSpeed(speed.coerceIn(2f, 4f))
-                    decoder.play()
-                }
-                if (sync > output.positionMs + 250 || output.positionMs > predictedMs + 1_000) {
-                    seek(decoder, sync, 1_000L)
-                }
-                return true
-            }
-        }
-        stopAdvancing()
-        // Small forward steps can reuse the running decoder instead of repeating a sync picture.
+        // Small forward seeks can reuse the decoder within the same group of pictures.
         val incremental = continuing && stepMs > 0 && output != null &&
             predictedMs - output.positionMs in 1..1_500
         val syncMs = when {
@@ -179,17 +159,6 @@ internal class ScrubVideoPreview(
         }
         requestedMs = positionMs
         decoder.seekTo(positionMs)
-    }
-
-    private fun stopAdvancing() {
-        if (!advancing) return
-        advancing = false
-        player?.let {
-            it.pause()
-            it.setPlaybackSpeed(1f)
-            it.setScrubbingModeEnabled(true)
-        }
-        requestedMs = null
     }
 
     private fun open(positionMs: Long, precise: Boolean = false): Boolean {
@@ -269,7 +238,6 @@ internal class ScrubVideoPreview(
     }
 
     fun finishWhenReady(ready: () -> Boolean) {
-        stopAdvancing()
         cancelHandoff()
         val hasPreview = dragging && player != null
         dragging = false
@@ -304,7 +272,6 @@ internal class ScrubVideoPreview(
         removeCallbacks(idleRelease)
         cancelHandoff()
         dragging = false
-        advancing = false
         alpha = 0f
         val decoder = player
         player = null
