@@ -257,7 +257,8 @@ class VlcPlayerEngine(
         externalSubtitleUri: Uri?,
         httpUserAgent: String?,
         httpReferer: String?,
-        subtitleSourceUris: List<Uri>
+        subtitleSourceUris: List<Uri>,
+        autoPlay: Boolean
     ) {
         selectFirstExternalSubtitle = selectFirstSubtitle
         swFallbackAttemptedForCurrentOpen = false
@@ -278,6 +279,7 @@ class VlcPlayerEngine(
             externalSubtitleUri = externalSubtitleUri,
             httpUserAgent = httpUserAgent,
             httpReferer = httpReferer,
+            autoPlay = autoPlay,
             fallbackNotice = null
         )
     }
@@ -298,7 +300,8 @@ class VlcPlayerEngine(
         httpUserAgent: String?,
         httpReferer: String?,
         fallbackNotice: String?,
-        recoveringNetwork: Boolean = false
+        recoveringNetwork: Boolean = false,
+        autoPlay: Boolean = true
     ) {
         if (released) return
         resumeAfterScrub = false
@@ -371,6 +374,7 @@ class VlcPlayerEngine(
         }
 
         decoderMode.applyTo(media)
+        if (!autoPlay) media.addOption(":start-paused")
         if (config.extraOptions.isBlank()) {
             if (UriResolver.isOnDeviceStorage(uri)) {
                 media.addOption(":file-caching=50")

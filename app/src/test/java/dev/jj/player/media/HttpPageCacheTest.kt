@@ -13,6 +13,33 @@ import java.util.concurrent.TimeUnit
 
 class HttpPageCacheTest {
     @Test
+    fun startupGopRemainsQueuedWhenAllReadersAreBusy() {
+        val page = HttpPageCache.PAGE_SIZE
+        val busy = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val gop = CountDownLatch(1)
+        val origin = rangeOrigin(16 * page) { bounds ->
+            if (bounds.first in page until 4 * page) {
+                busy.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            if (bounds == (8 * page until 12 * page)) gop.countDown()
+        }
+        HttpPageCache(origin, null).use { cache ->
+            cache.page(0)
+            try {
+                for (i in 1..3) cache.warmSeekRange(i.toLong() * page, i.toLong() * page, startup = true)
+                assertTrue(busy.await(5, TimeUnit.SECONDS))
+                cache.warmSeekRange(8L * page, 12L * page - 1, startup = true)
+            } finally {
+                release.countDown()
+            }
+            assertTrue(gop.await(5, TimeUnit.SECONDS))
+            assertEquals(page, cache.page(11).size)
+        }
+    }
+
+    @Test
     fun warmupAndTwoParallelSeekRangesAreSharedByReaders() {
         val page = HttpPageCache.PAGE_SIZE
         val size = page * 8

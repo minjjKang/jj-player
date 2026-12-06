@@ -36,7 +36,8 @@ import java.io.IOException
 internal class ScrubKeyframes(
     private val delegate: ExtractorsFactory = DefaultExtractorsFactory(),
     private val matroskaOutput: ((ExtractorOutput) -> ExtractorOutput)? = null,
-    private val onInitialTrackFormat: ((Int, Format) -> Unit)? = null
+    private val onInitialTrackFormat: ((Int, Format) -> Unit)? = null,
+    private val onSeekMap: ((ScrubKeyframes) -> Unit)? = null
 ) : ExtractorsFactory by delegate {
     private data class Index(val map: SeekMap, val videoTracks: List<Int>)
 
@@ -150,7 +151,9 @@ internal class ScrubKeyframes(
                         override fun seekMap(seekMap: SeekMap) {
                             val exact = if (seekMap is TrackAwareSeekMap) !seekMap.isEstimated else seekMap.isSeekable
                             if (exact && seekMap.isSeekable && videoTracks.isNotEmpty()) {
+                                val first = index == null
                                 index = Index(seekMap, videoTracks.toList())
+                                if (first) onSeekMap?.invoke(this@ScrubKeyframes)
                             }
                             super.seekMap(seekMap)
                         }

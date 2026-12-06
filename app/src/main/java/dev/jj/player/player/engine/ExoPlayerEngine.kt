@@ -192,6 +192,7 @@ internal class ExoPlayerEngine(
         @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
         @Volatile var subtitleDelayUs: Long = 0L
         @Volatile var audioDelayUs: Long = 0L
+        val startupBoost = StartupDecodeBoost()
         @Volatile var fastPollUntilMs = 0L
         @Volatile var exactSeekBoostUntilMs = 0L
         val volumeBoost = VolumeBoostAudioProcessor()
@@ -237,7 +238,7 @@ internal class ExoPlayerEngine(
                     positionUs, elapsedRealtimeUs, codecRegisteredOnBufferAvailableListener
                 )
                 // A preallocated synchronous codec cannot signal output availability.
-                return if (elapsedRealtimeUs / 1_000L < fastPollUntilMs) minOf(delay, 1_000L) else delay
+                return if (startupBoost.active(elapsedRealtimeUs / 1_000L, fastPollUntilMs)) minOf(delay, 1_000L) else delay
             }
 
             override fun getCodecOperatingRateV23(
@@ -246,7 +247,7 @@ internal class ExoPlayerEngine(
                 streamFormats: Array<out Format>
             ): Float {
                 val base = super.getCodecOperatingRateV23(targetPlaybackSpeed, format, streamFormats)
-                if (SystemClock.elapsedRealtime() >= exactSeekBoostUntilMs) return base
+                if (!startupBoost.active(SystemClock.elapsedRealtime(), exactSeekBoostUntilMs)) return base
                 val caps = codecInfo?.takeIf { it.hardwareAccelerated }?.capabilities?.videoCapabilities
                 val width = format.width
                 val height = format.height
@@ -260,7 +261,7 @@ internal class ExoPlayerEngine(
 
             override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
                 super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
-                if (SystemClock.elapsedRealtime() < exactSeekBoostUntilMs && !operatingRateBoosted) {
+                if (!operatingRateBoosted && startupBoost.active(SystemClock.elapsedRealtime(), exactSeekBoostUntilMs)) {
                     operatingRateBoosted = true
                     updateCodecOperatingRate()
                 }
@@ -268,7 +269,7 @@ internal class ExoPlayerEngine(
 
             override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
                 super.render(positionUs, elapsedRealtimeUs)
-                if (operatingRateBoosted && elapsedRealtimeUs / 1_000L >= exactSeekBoostUntilMs) {
+                if (operatingRateBoosted && !startupBoost.active(elapsedRealtimeUs / 1_000L, exactSeekBoostUntilMs)) {
                     operatingRateBoosted = false
                     updateCodecOperatingRate()
                 }
@@ -427,12 +428,14 @@ internal class ExoPlayerEngine(
     private var externalSubtitles: List<ExternalSubtitle> = emptyList()
     private var pendingSelectExternalSubtitle = false
     private var activeSubtitleDataSource: DataSource.Factory? = null
-    private var activeVideoSourceBuilder: ((Boolean) -> MediaSource)? = null
+    private var activeVideoSourceBuilder: ((Boolean, Long) -> MediaSource)? = null
     private val subtitleParserFactory = DefaultSubtitleParserFactory()
     private var assFonts: AssFontResolver? = null
     private var nativeAss: LibassRenderWorker? = null
     private var selectedAssKey: String? = null
     private var fallback: ((DecoderMode?, (PlayerEngine) -> Unit) -> Unit)? = null
+    private var awaitingResumeChoice = false
+    private var deferredFallback: (() -> Unit)? = null
     private var retryWithoutPageCache: (() -> Unit)? = null
     private val scrubPlayback = ScrubPlayback(
         pause = player::pause,
@@ -552,6 +555,7 @@ internal class ExoPlayerEngine(
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) = updateVideoSize(videoSize)
             override fun onRenderedFirstFrame() {
+                built.renderers.startupBoost.finish()
                 if (!firstFrame.value) abRepeat?.let { warmSeekGop(it.first) }
                 firstFrame.value = true
                 if (!prefetched && cache != null) {
@@ -634,7 +638,7 @@ internal class ExoPlayerEngine(
         uri: Uri, title: String, startPositionMs: Long, decoderMode: DecoderMode, aspectMode: AspectMode,
         playbackRate: Float, subtitleUris: List<Uri>, subtitleLabels: List<String>, selectFirstSubtitle: Boolean,
         preferredAudioTrackId: Int?, preferredSubtitleTrackId: Int?, spuDelayUs: Long, audioDelayUs: Long,
-        externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?, subtitleSourceUris: List<Uri>
+        externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?, subtitleSourceUris: List<Uri>, autoPlay: Boolean
     ) {
         if (state.value.uri != null) stop()
         setAbRepeat(null, null)
@@ -663,7 +667,7 @@ internal class ExoPlayerEngine(
         val http = DefaultHttpDataSource.Factory().setUserAgent(agent)
         if (httpReferer != null) http.setDefaultRequestProperties(mapOf("Referer" to httpReferer))
         val extension = uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
-        val pages = primedCache ?: createPageCache(uri, agent, httpReferer)
+        val pages = primedCache ?: createPageCache(uri, agent, httpReferer)?.also { it.warmFirstPage() }
         primedCache = null
         cache = pages
         val directDataSource = DefaultDataSource.Factory(context, http)
@@ -688,21 +692,21 @@ internal class ExoPlayerEngine(
                 }
             }
         }
-        fun newKeyframes(worker: LibassRenderWorker) = when (extension) {
+        fun newKeyframes(worker: LibassRenderWorker, onMap: ((ScrubKeyframes) -> Unit)?) = when (extension) {
             "mp4", "m4v", "mov" -> ScrubKeyframes(ExtractorsFactory {
                 val subtitles = DefaultSubtitleParserFactory()
                 arrayOf(Mp4Extractor(subtitles), FragmentedMp4Extractor(subtitles))
-            }, onInitialTrackFormat = onTrackFormat)
+            }, onInitialTrackFormat = onTrackFormat, onSeekMap = onMap)
             "mkv", "webm" -> ScrubKeyframes(ExtractorsFactory {
                 arrayOf<androidx.media3.extractor.Extractor>(MatroskaExtractor(NonAssSubtitleParserFactory))
-            }, { EmbeddedAssExtractorOutput(it, worker) }, onTrackFormat)
+            }, { EmbeddedAssExtractorOutput(it, worker) }, onTrackFormat, onMap)
             else -> ScrubKeyframes(
                 DefaultExtractorsFactory().setSubtitleParserFactory(NonAssSubtitleParserFactory),
                 { EmbeddedAssExtractorOutput(it, worker) },
-                onTrackFormat
+                onTrackFormat, onMap
             )
         }
-        val videoBuilder: (Boolean) -> MediaSource = { useCache ->
+        val videoBuilder: (Boolean, Long) -> MediaSource = { useCache, position ->
             val currentPages = if (useCache) cache else null
             closeNativeAss()
             val worker = LibassRenderWorker(context.applicationContext, uri,
@@ -711,7 +715,13 @@ internal class ExoPlayerEngine(
                 output?.nativeTrack(nativeAss, selectedAssKey)
             }
             nativeAss = worker
-            keyframes = newKeyframes(worker)
+            keyframes = newKeyframes(worker, if (currentPages != null && position > 0L) {
+                { index ->
+                    index.seekRange(position, fast = false)?.let { range ->
+                        currentPages.warmSeekRange(range.first, range.last, startup = true)
+                    }
+                }
+            } else null)
             val source = if (currentPages == null) directDataSource
                 else DataSource.Factory { CachedVideoDataSource(currentPages) }
             val item = MediaItem.Builder().setUri(uri).setTag(if (currentPages != null) CachedMedia else null).build()
@@ -725,13 +735,15 @@ internal class ExoPlayerEngine(
             }
         }
         activeVideoSourceBuilder = videoBuilder
-        val media = wrapWithSubtitles(videoBuilder(pages != null))
+        val media = wrapWithSubtitles(videoBuilder(pages != null, startPositionMs))
         retryWithoutPageCache = if (pages != null) {
             {
                 cache?.close()
                 cache = null
-                val directMedia = wrapWithSubtitles(videoBuilder(false))
-                player.setMediaSource(directMedia, currentPositionMs().coerceAtLeast(startPositionMs.coerceAtLeast(0)))
+                val position = currentPositionMs()
+                val directMedia = wrapWithSubtitles(videoBuilder(false, position))
+                player.setMediaSource(directMedia, position)
+                boostStartup(position)
                 abRepeat?.let { setAbRepeat(it.first, it.second) }
                 player.prepare()
             }
@@ -762,11 +774,11 @@ internal class ExoPlayerEngine(
                 audioDelayUs = current.audioDelayUs,
                 externalSubtitleUri = fallbackSource,
                 httpUserAgent = httpUserAgent,
-                httpReferer = httpReferer
+                httpReferer = httpReferer,
+                autoPlay = resume
             )
             vlc.setSoftwareVolume(volume)
             apply(vlc)
-            if (!resume) vlc.pause()
         }
         if (parsedSubtitles == null) {
             discoveredSidecars = Sidecars(subtitleUris, selectFirstSubtitle, externalSubtitleUri ?: subtitleUris.first())
@@ -777,7 +789,8 @@ internal class ExoPlayerEngine(
         player.setMediaSource(media, startPositionMs.coerceAtLeast(0))
         player.setPlaybackSpeed(playbackRate)
         player.setSeekParameters(SeekParameters.EXACT)
-        player.play()
+        player.playWhenReady = autoPlay
+        boostStartup(startPositionMs)
         player.prepare()
         handler.post(tick)
     }
@@ -822,13 +835,20 @@ internal class ExoPlayerEngine(
         return MergingMediaSource(videoSource, *subtitleSources.toTypedArray())
     }
 
+    private fun boostStartup(positionMs: Long) {
+        built.renderers.startupBoost.start(positionMs, SystemClock.elapsedRealtime())
+    }
+
     private fun reloadMediaSourcePreservingPosition(forceDecoderReinit: Boolean = false) {
         val builder = activeVideoSourceBuilder ?: return
         if (state.value.uri == null) return
         val position = currentPositionMs()
-        val media = wrapWithSubtitles(builder(cache != null))
+        preferredAudio = state.value.audioTracks.firstOrNull { it.isSelected }?.id ?: preferredAudio
+        if (position > 0L) warmSeekGop(position)
+        val media = wrapWithSubtitles(builder(cache != null, position))
         if (forceDecoderReinit) player.stop()
         player.setMediaSource(media, position)
+        boostStartup(position)
         abRepeat?.let { setAbRepeat(it.first, it.second) }
         player.prepare()
     }
@@ -906,7 +926,22 @@ internal class ExoPlayerEngine(
         it.renderedOutputBufferCount.toLong()
     }
     override fun previewGeneration() = decoderReadyCount()
+
+    fun holdForResumeChoice() {
+        awaitingResumeChoice = true
+    }
+
+    fun acceptResumeChoice(fromBeginning: Boolean) {
+        awaitingResumeChoice = false
+        if (fromBeginning) seekTo(0L)
+        play()
+        val transfer = deferredFallback
+        deferredFallback = null
+        transfer?.invoke()
+    }
+
     override fun play() {
+        if (awaitingResumeChoice) return
         endFrameStepScrub()
         if (!scrubPlayback.isActive) player.play()
     }
@@ -928,6 +963,7 @@ internal class ExoPlayerEngine(
         resumeAfterPreview = false
     }
     override fun seekTo(positionMs: Long, fast: Boolean) {
+        if (awaitingResumeChoice) return
         val target = positionMs.coerceAtLeast(0L)
         val current = currentPositionMs()
         val currentSync = if (!fast && !scrubPlayback.isActive && !player.playWhenReady && target > current) {
@@ -1182,7 +1218,8 @@ internal class ExoPlayerEngine(
     }
     fun openDiscoveredSubtitles(
         uris: List<Uri>, selectFirst: Boolean, source: Uri,
-        labels: List<String> = emptyList(), sources: List<Uri> = emptyList(), fonts: List<Uri>? = null
+        labels: List<String> = emptyList(), sources: List<Uri> = emptyList(), fonts: List<Uri>? = null,
+        preferredSubtitleId: Int? = null
     ) {
         networkFontUris = fonts
         val parsed = parseExternalSubtitles(uris, labels, source, sources)
@@ -1193,6 +1230,7 @@ internal class ExoPlayerEngine(
         }
         externalSubtitles = parsed
         val shouldSelect = selectFirst && !state.value.subtitlesExplicitlyDisabled
+        preferredText = preferredSubtitleId
         pendingSelectExternalSubtitle = shouldSelect
         mutableState.update { it.copy(externalSubtitleUri = source) }
         reloadMediaSourcePreservingPosition()
@@ -1202,7 +1240,9 @@ internal class ExoPlayerEngine(
         val transfer = fallback ?: return
         // Leave the Media3 callback before releasing its player.
         handler.post {
-            if (fallback === transfer && PlaybackEngines.engine.value === this) transfer(mode, apply)
+            if (fallback === transfer && PlaybackEngines.engine.value === this) {
+                if (awaitingResumeChoice) deferredFallback = { transfer(mode, apply) } else transfer(mode, apply)
+            }
         }
     }
     override fun setDecoderMode(mode: DecoderMode) {
@@ -1290,6 +1330,9 @@ internal class ExoPlayerEngine(
         built.renderers.audioWarmup?.close()
         built.renderers.videoWarmup = null
         built.renderers.audioWarmup = null
+        deferredFallback = null
+        awaitingResumeChoice = false
+        built.renderers.startupBoost.finish()
         fallback = null
         retryWithoutPageCache = null
         discoveredSidecars = null

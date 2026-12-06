@@ -32,7 +32,8 @@ interface PlayerEngine {
         externalSubtitleUri: Uri? = null,
         httpUserAgent: String? = null,
         httpReferer: String? = null,
-        subtitleSourceUris: List<Uri> = emptyList()
+        subtitleSourceUris: List<Uri> = emptyList(),
+        autoPlay: Boolean = true
     )
 
     fun play()

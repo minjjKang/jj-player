@@ -46,6 +46,26 @@ class ScrubKeyframesTest {
     }
 
     @Test
+    fun `initial GOP is available inside the first seekable map callback`() = runBlocking {
+        for (extension in listOf("mp4", "mkv")) {
+            val file = folder.newFile("irregular.$extension")
+            javaClass.getResourceAsStream("/seek/${file.name}")!!.use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val warmed = mutableListOf<LongRange>()
+            val frames = ScrubKeyframes(onSeekMap = { index ->
+                warmed.add(requireNotNull(index.seekRange(1_626L, fast = false)))
+            })
+            repeat(2) { frames.loadIfNeeded(RuntimeEnvironment.getApplication(), Uri.fromFile(file), null, null) }
+            val range = warmed.single()
+            assertTrue(range.first in 0L until file.length())
+            // Matroska can map both sync samples into the same cluster.
+            assertTrue(range.last >= range.first)
+            assertEquals(frames.seekRange(1_626L, fast = false), range)
+        }
+    }
+
+    @Test
     fun `seek range covers both sync offsets for exact seeks and one for fast seeks`() = runBlocking {
         val frames = ScrubKeyframes()
         val targetMs = 1_626L

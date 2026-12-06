@@ -127,6 +127,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
 import dev.jj.player.R
 import dev.jj.player.data.AppDatabase
 import dev.jj.player.data.AppSettings
@@ -138,6 +139,7 @@ import dev.jj.player.data.SettingsRepository
 import dev.jj.player.entry.IntentParser
 import dev.jj.player.entry.PlayRequest
 import dev.jj.player.media.FolderPlaylist
+import dev.jj.player.media.HttpPageCache
 import dev.jj.player.media.PlaybackRangeServer
 import dev.jj.player.media.UriResolver
 import dev.jj.player.player.engine.VlcPlayerEngine
@@ -184,6 +186,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -196,8 +199,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 private data class ResumePrompt(
-    val request: PlayRequest,
-    val savedState: MediaStateEntity
+    val savedState: MediaStateEntity,
+    val choice: ResumeChoice = ResumeChoice(savedState.positionMs)
 )
 
 // Older history uses -1 for both unknown and unselected tracks.
@@ -212,10 +215,12 @@ class PlayerActivity : ComponentActivity() {
     private val engineFlow = PlaybackEngines.engine
     private var serviceBound = false
     private var serviceStartPending = false
+    private var requestJob: Job? = null
+    private var openedRequest: PlayRequest? = null
     private var waitingForPrimary = false
 
     private fun startPlaybackServiceIfPending() {
-        if (!serviceStartPending) return
+        if (!serviceStartPending || uiResumePrompt != null) return
         serviceStartPending = false
         if (isFinishing || serviceBound) return
         val serviceIntent = Intent(this, PlaybackService::class.java)
@@ -312,6 +317,7 @@ class PlayerActivity : ComponentActivity() {
             pendingControls = null
             installControls(root, layout)
         }
+        if (uiResumePrompt != null) pendingControls?.invoke()
         lifecycleScope.launch {
             val initialEngine = if (waitingForPrimary) {
                 kotlinx.coroutines.withTimeoutOrNull(3_000) { engineFlow.filterNotNull().first() }
@@ -369,8 +375,8 @@ class PlayerActivity : ComponentActivity() {
             }
 
             // End of playback behavior
-            LaunchedEffect(playerState.ended) {
-                if (!playerState.ended) return@LaunchedEffect
+            LaunchedEffect(playerState.ended, uiResumePrompt) {
+                if (!playerState.ended || uiResumePrompt != null) return@LaunchedEffect
                 when (currentSettings.endBehavior) {
                     EndBehavior.REPEAT_ONE -> {
                         engine?.seekTo(0L, fast = false)
@@ -537,11 +543,7 @@ class PlayerActivity : ComponentActivity() {
                     onResumeChoice = { resume ->
                         val prompt = uiResumePrompt ?: return@PlayerGestureScreen
                         uiResumePrompt = null
-                        openWithSavedState(
-                            request = prompt.request,
-                            saved = prompt.savedState,
-                            startPositionMs = if (resume) prompt.savedState.positionMs else 0L
-                        )
+                        prompt.choice.choose(resume)
                     },
                     onDismissError = { engine?.clearError() },
                     onRetryPlayback = { engine?.retryCurrent() },
@@ -567,7 +569,7 @@ class PlayerActivity : ComponentActivity() {
         if (manualOrientationLock != null) orientationListener?.enable()
         val engine = engineFlow.value
         val layout = attachedLayout
-        if (engine != null && layout != null) {
+        if (engine != null && layout != null && (uiResumePrompt == null || engine is ExoPlayerEngine)) {
             engine.onForeground(layout)
         }
     }
@@ -592,7 +594,7 @@ class PlayerActivity : ComponentActivity() {
         val engine = engineFlow.value
         if (engine != null) {
             persistCurrentState(engine.state.value)
-            if (!isInPictureInPictureMode) {
+            if (!isInPictureInPictureMode && (uiResumePrompt == null || engine is ExoPlayerEngine)) {
                 engine.onBackground(keepAudioPlaying = currentSettings.backgroundPlayback)
             }
         }
@@ -627,7 +629,7 @@ class PlayerActivity : ComponentActivity() {
         if (engine != null) {
             persistCurrentState(engine.state.value)
             engine.detachVideoLayout()
-            if (isFinishing) {
+            if (isFinishing || uiResumePrompt != null) {
                 engine.stop()
             }
         }
@@ -642,6 +644,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun prepareAndOpen(request: PlayRequest) {
+        requestJob?.cancel()
+        if (currentRequest != null) engineFlow.value?.stop()
+        serviceStartPending = false
         currentRequest = request
         uiResolvedTitle = UriResolver.fallbackFileName(request.uri, request.title)
         uiPlaylist = null
@@ -649,49 +654,43 @@ class PlayerActivity : ComponentActivity() {
         uiAbStartMs = null
         uiAbEndMs = null
         val fromStart = intent.getBooleanExtra("from_start", false)
-        lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        requestJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val loadedSettings = settingsRepository.startupSettings()
             if (currentRequest !== request) return@launch
             currentSettings = loadedSettings
             applyWindowSettings(loadedSettings)
 
             val explicitStart = fromStart || request.startPositionMs > 0
-            val saved = if (!explicitStart && loadedSettings.rememberPerFileState) {
-                withContext(Dispatchers.IO) { repository.getState(request.uri) }
+            val agent = request.httpUserAgent ?: loadedSettings.userAgent.ifBlank { null }
+            var pages = if (request.decoderMode != DecoderMode.HW_DECODE_ONLY && loadedSettings.extraLibVlcOptions.isBlank()) {
+                ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
             } else null
-            if (currentRequest !== request) return@launch
-            val hasResumePoint = !fromStart && request.startPositionMs == 0L && MediaStateRepository.shouldPromptResume(saved)
-
-            if (hasResumePoint) {
-                when (loadedSettings.resumeMode) {
-                    ResumeMode.ASK -> {
-                        uiResumePrompt = ResumePrompt(request = request, savedState = saved!!)
+            try {
+                val saved = if (!explicitStart && loadedSettings.rememberPerFileState) {
+                    withContext(Dispatchers.IO) { repository.getState(request.uri) }
+                } else null
+                if (currentRequest !== request || isFinishing) return@launch
+                val resume = !explicitStart && MediaStateRepository.shouldPromptResume(saved)
+                val prompt = if (resume && loadedSettings.resumeMode == ResumeMode.ASK) {
+                    ResumePrompt(requireNotNull(saved)).also {
+                        val previous = engineFlow.value
+                        if (previous is VlcPlayerEngine) PlaybackEngines.release()
+                        else if (previous?.state?.value?.uri != null) previous.stop()
+                        uiResumePrompt = it
+                        pendingControls?.invoke()
                     }
-                    ResumeMode.ALWAYS -> {
-                        openWithSavedState(
-                            request = request,
-                            saved = saved,
-                            settings = loadedSettings,
-                            startPositionMs = saved!!.positionMs
-                        )
-                    }
-                    ResumeMode.NEVER -> {
-                        openWithSavedState(
-                            request = request,
-                            saved = saved,
-                            settings = loadedSettings,
-                            startPositionMs = 0L
-                        )
-                    }
-                }
-            } else {
+                } else null
+                val position = if (resume && loadedSettings.resumeMode != ResumeMode.NEVER) {
+                    requireNotNull(saved).positionMs
+                } else request.startPositionMs
                 openWithSavedState(
-                    request = request,
-                    saved = saved,
-                    settings = loadedSettings,
-                    startPositionMs = request.startPositionMs,
-                    restorePreferencesAfterOpen = explicitStart && loadedSettings.rememberPerFileState
+                    request, saved, loadedSettings, position,
+                    restorePreferencesAfterOpen = explicitStart && loadedSettings.rememberPerFileState,
+                    prompt = prompt,
+                    takeCache = { pages.also { pages = null } }
                 )
+            } finally {
+                pages?.close()
             }
         }
     }
@@ -704,12 +703,14 @@ class PlayerActivity : ComponentActivity() {
         httpReferer = request.httpReferer
     )
 
-    private fun openWithSavedState(
+    private suspend fun openWithSavedState(
         request: PlayRequest,
         saved: MediaStateEntity?,
         settings: AppSettings = currentSettings,
         startPositionMs: Long,
-        restorePreferencesAfterOpen: Boolean = false
+        restorePreferencesAfterOpen: Boolean = false,
+        prompt: ResumePrompt? = null,
+        takeCache: () -> HttpPageCache? = { null }
     ) {
         val decoderMode = request.decoderMode
             ?: saved?.decoderMode?.let { DecoderMode.fromNameOrDefault(it) }
@@ -752,23 +753,28 @@ class PlayerActivity : ComponentActivity() {
             rawCandidates.mapNotNull { prepareSubtitle(it, request, settings) }
         }
 
-        lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        coroutineScope open@{
             var pendingServer: PlaybackRangeServer? = null
             // Completion runs after child probes finish, including on cancellation or a superseding intent.
             coroutineContext.job.invokeOnCompletion { pendingServer?.close() }
-            if (currentRequest !== request || isFinishing) return@launch
+            if (currentRequest !== request || isFinishing) return@open
             val extension = request.uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
             val exoEligible = request.uri.scheme in setOf("content", "file", "http", "https") &&
                 extension !in setOf("iso", "asf", "wmv", "vob", "ogm", "rm", "rmvb") &&
                 decoderMode != DecoderMode.HW_DECODE_ONLY &&
                 settings.extraLibVlcOptions.isBlank()
-            val deferSubtitles = exoEligible && request.subtitleUris.isEmpty() && saved?.externalSubUri.isNullOrBlank()
+            val savedSidecar = saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+            val deferSubtitles = exoEligible && (request.subtitleUris.isEmpty() ||
+                (startPositionMs > 0L && ExoSubtitleSupport.canHandleAll(request.subtitleUris))) &&
+                (savedSidecar == null || ExoSubtitleSupport.mimeTypeFor(savedSidecar) != null)
             val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
-            if (currentRequest !== request || isFinishing) return@launch
-            val useExo = exoEligible && ExoSubtitleSupport.canHandleAll(prepared.map { it.playbackUri })
-            val primedCache = if (useExo) {
-                ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
-            } else null
+            if (currentRequest !== request || isFinishing) return@open
+            val useExo = exoEligible && ExoSubtitleSupport.canHandleAll(prepared.map { it.playbackUri }) &&
+                listOfNotNull(savedSidecar).plus(request.subtitleUris).none {
+                    it.lastPathSegment?.substringAfterLast('.')?.lowercase() in setOf("sup", "idx", "sub")
+                }
+            if (!useExo) takeCache()?.close()
+            if (!useExo) prompt?.choice?.awaitResume()
             if (useExo && engineFlow.value == null && ExoPlayerEngine.constructionPending) {
                 // Let the window attach its real surface while the player finishes building.
                 videoLayout().preparePrimary()
@@ -777,15 +783,9 @@ class PlayerActivity : ComponentActivity() {
                     ExoPlayerEngine.awaitConstruction()
                 } finally {
                     waitingForPrimary = false
-                    if (currentRequest !== request || isFinishing || !coroutineContext.job.isActive) primedCache?.close()
                 }
-                if (currentRequest !== request || isFinishing) return@launch
+                if (currentRequest !== request || isFinishing) return@open
             }
-            val activeEngine = PlaybackEngines.acquire(
-                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo
-            )
-            if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = primedCache
-            activeEngine.attachVideoLayout(videoLayout())
             if (!useExo) withContext(Dispatchers.IO) {
                 if (request.uri.scheme in setOf("http", "https") && request.uri.userInfo == null &&
                     request.httpReferer.isNullOrBlank() && settings.extraLibVlcOptions.isBlank() &&
@@ -800,20 +800,27 @@ class PlayerActivity : ComponentActivity() {
                     pendingServer = PlaybackRangeServer.open(url, agent, extension)
                 }
             }
-            if (currentRequest !== request || engineFlow.value !== activeEngine || isFinishing) return@launch
+            if (prompt != null) lifecycle.withStarted { }
+            if (currentRequest !== request || isFinishing) return@open
+            val start = prompt?.choice?.start(useExo) ?: ResumeChoice.Start(startPositionMs, autoPlay = true)
+            val activeEngine = PlaybackEngines.acquire(
+                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo
+            )
+            activeEngine.attachVideoLayout(videoLayout())
             if (activeEngine is VlcPlayerEngine) {
                 activeEngine.rangeServer = pendingServer
                 pendingServer = null
             }
             uiPreparedSubtitles = prepared
-            val firstSource = prepared.firstOrNull()?.sourceUri
+            val firstSource = prepared.firstOrNull()?.sourceUri ?: request.subtitleUris.firstOrNull().takeIf { deferSubtitles }
             val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
                 firstSource.toString() != saved?.externalSubUri
             val savedSubtitleId = saved?.subtitleTrackId?.takeUnless { newRequestedSubtitle }
+            if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = takeCache()
             activeEngine.open(
                 uri = request.uri,
                 title = title,
-                startPositionMs = startPositionMs,
+                startPositionMs = start.positionMs,
                 decoderMode = decoderMode,
                 aspectMode = aspectMode,
                 playbackRate = rate,
@@ -830,36 +837,54 @@ class PlayerActivity : ComponentActivity() {
                 },
                 spuDelayUs = saved?.spuDelayUs ?: 0L,
                 audioDelayUs = saved?.audioDelayUs ?: 0L,
-                externalSubtitleUri = firstSource,
+                externalSubtitleUri = firstSource ?: savedSidecar.takeIf { deferSubtitles },
                 httpUserAgent = request.httpUserAgent,
                 httpReferer = request.httpReferer,
-                subtitleSourceUris = prepared.map { it.sourceUri }
+                subtitleSourceUris = prepared.map { it.sourceUri },
+                autoPlay = start.autoPlay
             )
+            if (!start.autoPlay) {
+                val preparedEngine = activeEngine as ExoPlayerEngine
+                preparedEngine.holdForResumeChoice()
+                val resume = requireNotNull(prompt).choice.awaitResume()
+                lifecycle.withStarted { }
+                if (currentRequest !== request || isFinishing) return@open
+                if (engineFlow.value !== activeEngine) {
+                    // Service teardown can release the shared engine while the dialog is open.
+                    openWithSavedState(request, saved, settings, if (resume) startPositionMs else 0L)
+                    return@open
+                }
+                preparedEngine.acceptResumeChoice(fromBeginning = !resume)
+            }
+            openedRequest = request
             if (!serviceBound) {
                 serviceStartPending = true
                 if (activeEngine is ExoPlayerEngine) {
-                    lifecycleScope.launch {
+                    launch {
                         kotlinx.coroutines.withTimeoutOrNull(1_000) {
                             kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state) { frame, state ->
                                 frame || state.isPlaying || state.errorMessage != null
                             }.first { it }
                         }
                         if (activeEngine.firstFrame.value) delay(350)
-                        startPlaybackServiceIfPending()
+                        if (currentRequest === request) startPlaybackServiceIfPending()
                     }
                 } else startPlaybackServiceIfPending()
             }
             if (activeEngine is ExoPlayerEngine) {
-                kotlinx.coroutines.withTimeoutOrNull(1_500) {
+                suspend fun awaitVideo() {
                     kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state, engineFlow) { frame, state, engine ->
-                        frame || engine !== activeEngine || state.errorMessage != null
+                        frame || engine !== activeEngine || state.errorMessage != null ||
+                            (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
                     }.first { it }
                 }
+                if (deferSubtitles && (savedSidecar != null || request.subtitleUris.isNotEmpty() || restorePreferencesAfterOpen)) awaitVideo()
+                else kotlinx.coroutines.withTimeoutOrNull(1_500) { awaitVideo() }
                 if (activeEngine.firstFrame.value) delay(250)
-                if (currentRequest !== request || isFinishing) return@launch
+                if (currentRequest !== request || isFinishing) return@open
             }
             val late = if (restorePreferencesAfterOpen) withContext(Dispatchers.IO) { repository.getState(request.uri) } else null
-            if (currentRequest !== request || isFinishing) return@launch
+            if (currentRequest !== request || isFinishing) return@open
             var loadedLateSubtitle = false
             if (late != null) {
                 val lateDecoder = if (request.decoderMode == null) {
@@ -867,22 +892,22 @@ class PlayerActivity : ComponentActivity() {
                 } else {
                     decoderMode
                 }
-                val current = engineFlow.value ?: return@launch
+                val current = engineFlow.value ?: return@open
                 if (lateDecoder == DecoderMode.HW_DECODE_ONLY && current is ExoPlayerEngine) {
                     openWithSavedState(request, late, settings, activeEngine.currentPositionMs())
-                    return@launch
+                    return@open
                 }
                 if (lateDecoder != decoderMode) current.setDecoderMode(lateDecoder)
                 if (late.spuDelayUs != 0L) current.setSubtitleDelayUs(late.spuDelayUs)
                 if (late.audioDelayUs != 0L) current.setAudioDelayUs(late.audioDelayUs)
-                if (!late.externalSubUri.isNullOrBlank()) {
+                if (request.subtitleUris.isEmpty() && !late.externalSubUri.isNullOrBlank()) {
                     val savedSubUri = runCatching { Uri.parse(late.externalSubUri) }.getOrNull()
                     val preparedLate = savedSubUri?.let { subUri ->
                         withContext(Dispatchers.IO) {
                             prepareSubtitle(subUri, request, settings)
                         }
                     }
-                    if (currentRequest !== request || isFinishing) return@launch
+                    if (currentRequest !== request || isFinishing) return@open
                     if (preparedLate != null) {
                         uiPreparedSubtitles = listOf(preparedLate)
                         current.addExternalSubtitle(
@@ -894,7 +919,7 @@ class PlayerActivity : ComponentActivity() {
                         loadedLateSubtitle = true
                     }
                 }
-                val activeAfterLate = engineFlow.value ?: return@launch
+                val activeAfterLate = engineFlow.value ?: return@open
                 activeAfterLate.setAspectMode(AspectMode.fromNameOrDefault(late.aspectMode))
                 if (late.playbackRate != rate) activeAfterLate.setRate(late.playbackRate)
                 if (late.audioTrackId >= 0 || (!loadedLateSubtitle && late.subtitleTrackId >= 0) || late.subtitleTrackId == SUBTITLES_DISABLED) {
@@ -911,15 +936,16 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
             }
-            if (deferSubtitles && !loadedLateSubtitle && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content", "http", "https")) {
+            if (deferSubtitles && !loadedLateSubtitle &&
+                (request.subtitleUris.isNotEmpty() || savedSidecar != null || settings.autoLoadSubtitles)) {
                 val discovered = prepareSubtitles()
-                if (currentRequest !== request || isFinishing) return@launch
+                if (currentRequest !== request || isFinishing) return@open
                 if (discovered.isNotEmpty()) {
-                    val current = engineFlow.value ?: return@launch
+                    val current = engineFlow.value ?: return@open
                     val select = !current.state.value.subtitlesExplicitlyDisabled &&
-                        (settings.subtitleLanguage.isBlank() ||
+                        (request.subtitleUris.isNotEmpty() || savedSidecar != null || settings.subtitleLanguage.isBlank() ||
                             SubtitleResolver.matchesLanguage(discovered.first().displayName, settings.subtitleLanguage))
-                    if (current.state.value.uri != request.uri) return@launch
+                    if (current.state.value.uri != request.uri) return@open
                     uiPreparedSubtitles = discovered
                     if (current is ExoPlayerEngine) {
                         current.openDiscoveredSubtitles(
@@ -928,6 +954,7 @@ class PlayerActivity : ComponentActivity() {
                             source = discovered.first().sourceUri,
                             labels = discovered.map { it.displayName },
                             sources = discovered.map { it.sourceUri },
+                            preferredSubtitleId = savedSubtitleId?.takeIf { it >= 0 },
                             fonts = networkFonts
                         )
                     } else {
@@ -968,7 +995,8 @@ class PlayerActivity : ComponentActivity() {
         currentRequest = nextReq
         uiAbStartMs = null
         uiAbEndMs = null
-        lifecycleScope.launch {
+        requestJob?.cancel()
+        requestJob = lifecycleScope.launch {
             val saved = if (currentSettings.rememberPerFileState) repository.getState(item.uri) else null
             if (currentRequest == nextReq) openWithSavedState(nextReq, saved, startPositionMs = 0L)
         }
@@ -1101,7 +1129,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun persistCurrentState(state: PlayerState) {
+        if (uiResumePrompt != null || openedRequest !== currentRequest) return
         val uri = state.uri ?: return
+        if (uri != currentRequest?.uri) return
         val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }?.id ?: -1
         val selectedSub = if (state.subtitlesExplicitlyDisabled) SUBTITLES_DISABLED else state.subtitleTracks.firstOrNull { it.isSelected }?.id ?: -1
         val resolvedTitle = uiResolvedTitle

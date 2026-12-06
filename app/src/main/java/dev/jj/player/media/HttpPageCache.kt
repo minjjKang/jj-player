@@ -64,13 +64,17 @@ internal class HttpPageCache(
     }
 
     /** Warm an inclusive GOP range without blocking the caller or duplicating in-flight pages. */
-    fun warmSeekRange(startOffset: Long, endOffset: Long) {
+    fun warmSeekRange(startOffset: Long, endOffset: Long, startup: Boolean = false) {
         synchronized(lock) {
             if (closed || startOffset !in 0 until length || endOffset < startOffset) return
             val first = startOffset / PAGE_SIZE
-            val last = minOf(endOffset / PAGE_SIZE, first + MAX_SEEK_RANGE_PAGES - 1, (length - 1) / PAGE_SIZE)
+            // A container may expose only a cluster offset. Prime a normal random-read window there.
+            val endPage = if (startup && startOffset == endOffset) first + randomReadPages - 1 else endOffset / PAGE_SIZE
+            val last = minOf(endPage, first + MAX_SEEK_RANGE_PAGES - 1, (length - 1) / PAGE_SIZE)
             var cursor = first
-            while (cursor <= last && demandRanges < 3) {
+            // Playback needs the startup GOP even if all three readers are still fetching headers.
+            // Reserving it now lets the extractor join the same bounded request when it seeks.
+            while (cursor <= last && (startup || demandRanges < 3)) {
                 if (!isPageAvailable(cursor)) {
                     request(cursor, sequential = false, maxPages = (last - cursor + 1).toInt())
                 }
