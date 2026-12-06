@@ -10,16 +10,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -40,7 +35,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jj.player.R
 import dev.jj.player.ui.theme.JJTabularStyle
+import dev.jj.player.ui.theme.playerOverlayPill
 
+internal val playerActionButtonSize = 46.dp
 private val playbackSpeedPresets = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 @Composable
@@ -66,82 +63,69 @@ internal fun PlaybackSpeedButton(playbackRate: Float, onClick: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlaybackSpeedPicker(playbackRate: Float, onSelect: (Float) -> Unit, onDismiss: () -> Unit) {
+internal fun PlaybackSpeedPicker(
+    playbackRate: Float,
+    onSelect: (Float) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val title = stringResource(R.string.playback_speed)
-    val optionSize = 48.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    BackHandler(onBack = onDismiss)
+    BackHandler {
+        // Keep the picker and playback open until the user taps outside the picker.
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f))
-                .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
-        )
-        Box(
-            modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-            contentAlignment = Alignment.Center
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .widthIn(max = 720.dp)
-                    .fillMaxWidth(0.90f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF323232))
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .semantics {
-                        paneTitle = title
-                        dismiss {
-                            onDismiss()
-                            true
-                        }
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                val optionsPerRow = when {
-                    maxWidth >= optionSize * 8 -> 8
-                    maxWidth >= optionSize * 4 -> 4
-                    else -> 2
+    BoxWithConstraints(
+        modifier = modifier
+            .playerOverlayPill()
+            .pointerInput(Unit) { detectTapGestures { } }
+            .semantics {
+                paneTitle = title
+                dismiss {
+                    onDismiss()
+                    true
                 }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().selectableGroup(),
-                        maxItemsInEachRow = optionsPerRow,
-                        horizontalArrangement = Arrangement.Center,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+            }
+            .padding(4.dp)
+    ) {
+        val optionsPerRow = when {
+            maxWidth >= playerActionButtonSize * 8 -> 8
+            maxWidth >= playerActionButtonSize * 4 -> 4
+            else -> 2
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = title,
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                maxItemsInEachRow = optionsPerRow,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                for (rate in playbackSpeedPresets) {
+                    val selected = playbackRate == rate
+                    val label = if (selected) {
+                        stringResource(R.string.playback_rate_value, rate.toString())
+                    } else {
+                        rate.toString()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(playerActionButtonSize)
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                            .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(rate) }),
+                        contentAlignment = Alignment.Center
                     ) {
-                        for (rate in playbackSpeedPresets) {
-                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                val selected = playbackRate == rate
-                                val label = if (selected) {
-                                    stringResource(R.string.playback_rate_value, rate.toString())
-                                } else {
-                                    rate.toString()
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = optionSize, minHeight = optionSize)
-                                        .clip(CircleShape)
-                                        .background(if (selected) Color(0xFF737373) else Color.Transparent)
-                                        .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(rate) }),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.titleMedium.merge(JJTabularStyle),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle),
+                            maxLines = 1
+                        )
                     }
                 }
             }
