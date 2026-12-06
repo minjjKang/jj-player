@@ -1602,10 +1602,13 @@ private fun PlayerGestureScreen(
         }
     }
 
-    fun dismissSpeedPicker(restoreControls: Boolean = true) {
-        showSpeedPicker = false
-        overlayVisible = restoreControls
-        overlayInteractionTick++
+    fun hideControlsForPanel() {
+        singleTapJob?.cancel()
+        doubleTapChainJob?.cancel()
+        longPressJob?.cancel()
+        gestureController.onCancel()
+        overlayVisible = false
+        onSystemBarsHide()
     }
 
     fun currentSnapshot(): PlaybackSnapshot {
@@ -1670,9 +1673,10 @@ private fun PlayerGestureScreen(
                     if (inPipMode) return@pointerInput
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        if (showSpeedPicker) {
+                        val dismissedSpeedPicker = showSpeedPicker
+                        if (dismissedSpeedPicker) {
                             // Dismiss on the video target so this press still starts a playback gesture.
-                            dismissSpeedPicker(restoreControls = false)
+                            showSpeedPicker = false
                         }
                         singleTapJob?.cancel()
                         doubleTapChainJob?.cancel()
@@ -1706,7 +1710,8 @@ private fun PlayerGestureScreen(
                                 }
                                 gestureController.onUp(
                                     x = primaryPosition.x,
-                                    y = primaryPosition.y
+                                    y = primaryPosition.y,
+                                    toggleOverlayOnTap = !dismissedSpeedPicker
                                 )
                                 when (gestureController.state) {
                                     GestureController.State.TAP_CANDIDATE -> {
@@ -1846,11 +1851,11 @@ private fun PlayerGestureScreen(
                                     showAudioDialog = true
                                 }
                                 PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
-                                    overlayInteractionTick++
+                                    hideControlsForPanel()
                                     playbackPanel = PlaybackPanel.INFO
                                 }
                                 PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
-                                    overlayInteractionTick++
+                                    hideControlsForPanel()
                                     playbackPanel = PlaybackPanel.TOOLS
                                 }
                             }
@@ -1950,10 +1955,7 @@ private fun PlayerGestureScreen(
                             }
                             PlayerActionPill(compact = true) {
                                 PlaybackSpeedButton(state.playbackRate) {
-                                    singleTapJob?.cancel()
-                                    doubleTapChainJob?.cancel()
-                                    longPressJob?.cancel()
-                                    gestureController.onCancel()
+                                    hideControlsForPanel()
                                     showSpeedPicker = true
                                 }
                                 PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
@@ -1972,7 +1974,7 @@ private fun PlayerGestureScreen(
                     PlaybackSpeedPicker(
                         playbackRate = state.playbackRate,
                         onSelect = onSetRate,
-                        onDismiss = { dismissSpeedPicker() },
+                        onDismiss = { showSpeedPicker = false },
                         modifier = Modifier.align(Alignment.BottomEnd)
                             .padding(end = actionInset, bottom = overlayVerticalInset)
                     )
