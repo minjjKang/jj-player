@@ -25,6 +25,7 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
     internal class PrimarySurface(context: Context) {
         val frame = AspectRatioFrameLayout(context)
         val video = SurfaceView(context).also(frame::addView)
+        val scrubFrame = ScrubFrameView(context).also(frame::addView)
         private var subtitles: SubtitleView? = null
         private var subtitleConfig: VlcEngineConfig? = null
         private var assView: AssSubtitleView? = null

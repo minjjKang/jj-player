@@ -36,8 +36,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
@@ -78,6 +78,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
@@ -86,6 +87,12 @@ internal class ExoPlayerEngine(
     private val config: VlcEngineConfig
 ) : PlayerEngine {
     companion object {
+        private val scrubWithAudio = ScrubbingModeParameters.Builder()
+            .setDisabledTrackTypes(setOf(C.TRACK_TYPE_TEXT, C.TRACK_TYPE_METADATA))
+            .build()
+        private val videoOnlyScrub = ScrubbingModeParameters.Builder()
+            .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT, C.TRACK_TYPE_METADATA))
+            .build()
         private class BuiltPlayer(val player: ExoPlayer, val meter: PlaybackBandwidthMeter, val renderers: PlaybackRenderers)
         private var warming: FutureTask<BuiltPlayer>? = null
         private var constructionFinished: CompletableDeferred<Unit>? = null
@@ -173,9 +180,7 @@ internal class ExoPlayerEngine(
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(), false)
                 .experimentalSetDynamicSchedulingEnabled(true)
-                .setScrubbingModeParameters(ScrubbingModeParameters.Builder()
-                    .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT, C.TRACK_TYPE_METADATA))
-                    .build())
+                .setScrubbingModeParameters(scrubWithAudio)
                 .setLoadControl(loadControl)
                 .build()
             return BuiltPlayer(player, meter, renderers)
@@ -184,6 +189,7 @@ internal class ExoPlayerEngine(
 
     private object CachedMedia
 
+    @OptIn(androidx.media3.common.util.ExperimentalApi::class)
     private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
         @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
         @Volatile var subtitleDelayUs: Long = 0L
@@ -343,6 +349,13 @@ internal class ExoPlayerEngine(
     internal var primedCache: HttpPageCache? = null
     private var cache: HttpPageCache? = null
     private lateinit var keyframes: ScrubKeyframes
+    private var frameCache: ScrubFrameCache? = null
+    private val continueWarming = Runnable { frameCache?.setPaused(false) }
+    private var fingerMs: Long? = null
+    private var previewWindowMs = 3_500L
+    @Volatile private var liveFrameMs = C.TIME_UNSET
+    @Volatile private var observingDrag = false
+    private val refreshScrubFrame = Runnable { updateScrubFrame() }
     val firstFrame = MutableStateFlow(false)
     private var prefetched = false
     private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
@@ -363,21 +376,33 @@ internal class ExoPlayerEngine(
         pause = player::pause,
         play = player::play,
         setScrubbing = { enabled ->
-            built.renderers.fastPollUntilMs = if (enabled) Long.MAX_VALUE else SystemClock.elapsedRealtime() + 450
-            if (!enabled) handler.removeCallbacks(settleScrub)
+            observingDrag = enabled
+            handler.removeCallbacks(continueWarming)
+            if (enabled) {
+                built.renderers.fastPollUntilMs = Long.MAX_VALUE
+                frameCache?.setPaused(true)
+            } else {
+                handler.removeCallbacks(settleScrub)
+                fingerMs = null
+                output?.scrubFrame?.show(null)
+                built.renderers.fastPollUntilMs = SystemClock.elapsedRealtime() + 450
+                handler.postDelayed(continueWarming, 450)
+            }
             if (Build.VERSION.SDK_INT >= 35) {
                 output?.frame?.requestedFrameRate = if (enabled) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                     else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
             }
             cache?.scrubbing = enabled
             player.setScrubbingModeEnabled(enabled)
+            if (!enabled && player.scrubbingModeParameters != scrubWithAudio) {
+                player.scrubbingModeParameters = scrubWithAudio
+            }
         },
         seek = ::seekTo
     )
     private val settleScrub: Runnable = Runnable { scrubPlayback.settle() }
     private var volumePercent = 100
     @Volatile private var benchScrubbing = false
-    @Volatile private var liveFrameMs = C.TIME_UNSET
     @Volatile private var benchAwaitingResume = false
     private var resumeOnForeground = false
     private var resumeAfterPreview = false
@@ -414,6 +439,7 @@ internal class ExoPlayerEngine(
                     Log.d("JJScrubBench", "resumed pts=$ptsMs t=$now")
                 }
             }
+            if (observingDrag) handler.post(refreshScrubFrame)
         }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage(config.audioLanguage.ifBlank { null })
@@ -462,6 +488,7 @@ internal class ExoPlayerEngine(
             override fun onVideoSizeChanged(videoSize: VideoSize) = updateVideoSize(videoSize)
             override fun onRenderedFirstFrame() {
                 firstFrame.value = true
+                warmScrubFrames()
                 if (!prefetched && cache != null) {
                     val offsets = keyframes.sampleOffsets()
                     if (offsets.isNotEmpty()) {
@@ -536,6 +563,29 @@ internal class ExoPlayerEngine(
                     (f.frameRate * 1000).roundToInt(), 1000) }
             )
         }
+        // Some providers publish the seekable timeline after the first video frame.
+        if (firstFrame.value && frameCache == null) warmScrubFrames()
+    }
+
+    private fun warmScrubFrames() {
+        if (frameCache != null || output == null || !player.isCurrentMediaItemSeekable || player.isCurrentMediaItemLive) return
+        val uri = state.value.uri ?: return
+        val source = activeSubtitleDataSource ?: return
+        val format = player.videoFormat ?: return
+        val size = player.videoSize
+        val duration = player.duration
+        if (duration <= 1 || size.width <= 0 || size.height <= 0 || format.drmInitData != null ||
+            tracks(C.TRACK_TYPE_VIDEO).size != 1) return
+        frameCache = ScrubFrameCache(context, uri, source, duration, size.width, size.height, keyframes, built.renderers.decoderMode,
+            scrubPlayback.isActive || SystemClock.elapsedRealtime() < built.renderers.fastPollUntilMs)
+    }
+
+    private fun updateScrubFrame() {
+        val target = fingerMs ?: return
+        val view = output?.scrubFrame ?: return
+        val nearest = frameCache?.nearest(target, previewWindowMs)
+        val live = liveFrameMs
+        view.show(nearest?.takeIf { live == C.TIME_UNSET || abs(target - it.positionMs) < abs(target - live) })
     }
 
     override fun open(
@@ -744,6 +794,7 @@ internal class ExoPlayerEngine(
         surface.applySubtitleStyle(config)
         configureAssOverlay(surface)
         output = surface
+        if (!scrubPlayback.isActive) frameCache?.setPaused(false)
         player.setVideoSurfaceView(surface.video)
         if (!state.value.subtitlesExplicitlyDisabled) surface.showCues(player.currentCues.cues)
         surface.nativeTrack(nativeAss, selectedAssKey)
@@ -765,6 +816,8 @@ internal class ExoPlayerEngine(
     }
 
     override fun detachVideoLayout() {
+        handler.removeCallbacks(continueWarming)
+        frameCache?.setPaused(true)
         output?.let { player.clearVideoSurfaceView(it.video) }
         host?.removePrimary()
         output = null
@@ -854,11 +907,25 @@ internal class ExoPlayerEngine(
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
         val video = state.value.videoMeta
         val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
+        fingerMs = position
+        if (samples != null && samples.spanMs > 0L) previewWindowMs = maxOf(3_500L, samples.spanMs)
+        updateScrubFrame()
         scrubPlayback.move(target, sync, snap, lowResolution, liveFrameMs.takeUnless { it == C.TIME_UNSET },
-            samples?.precedingMs, SystemClock.elapsedRealtime())
+            samples?.precedingMs, SystemClock.elapsedRealtime(), ::prepareIncrementalScrub)
         handler.removeCallbacks(settleScrub)
-        if (!snap) handler.postDelayed(settleScrub, 140)
+        if (!snap) handler.postDelayed(settleScrub, 80)
         return position
+    }
+
+    private fun prepareIncrementalScrub() {
+        if (player.scrubbingModeParameters == videoOnlyScrub) return
+        // Media3 checks every enabled renderer before it can continue within the GOP.
+        // First and sync-only seeks can keep audio selected for an immediate handoff.
+        player.audioFormat?.let { format ->
+            built.renderers.audioWarmup?.close()
+            built.renderers.audioWarmup = DecoderWarmup().apply { start(format) }
+        }
+        player.scrubbingModeParameters = videoOnlyScrub
     }
 
     fun endScrub(target: Long, snap: Boolean = false) {
@@ -990,6 +1057,10 @@ internal class ExoPlayerEngine(
             return
         }
         if (mode == state.value.requestedDecoderMode) return
+        firstFrame.value = false
+        frameCache?.close()
+        frameCache = null
+        output?.scrubFrame?.show(null)
         built.renderers.decoderMode = mode
         built.renderers.videoWarmup?.close()
         built.renderers.videoWarmup = null
@@ -1056,6 +1127,10 @@ internal class ExoPlayerEngine(
     override fun dismissVlcDialog() = Unit
 
     override fun stop() {
+        firstFrame.value = false
+        frameCache?.close()
+        frameCache = null
+        output?.scrubFrame?.show(null)
         closeNativeAss()
         assFonts?.close()
         assFonts = null
@@ -1077,11 +1152,13 @@ internal class ExoPlayerEngine(
         built.renderers.subtitleDelayUs = 0L
         built.renderers.audioDelayUs = 0L
         scrubPlayback.end(resumePlayback = false)
+        handler.removeCallbacks(continueWarming)
+        handler.removeCallbacks(refreshScrubFrame)
         liveFrameMs = C.TIME_UNSET
+        previewWindowMs = 3_500L
         built.renderers.fastPollUntilMs = 0L
         cache?.close()
         cache = null
-        firstFrame.value = false
         prefetched = false
         handler.removeCallbacks(tick)
         handler.removeCallbacks(resyncSeek)
