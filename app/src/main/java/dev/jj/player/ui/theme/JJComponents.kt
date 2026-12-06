@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -46,7 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -83,10 +84,16 @@ fun JJAppEmblem(size: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-// A non-clickable Material Surface still participates in hit testing. Player chrome
-// uses draw-only panels so gaps between controls pass touches through to the video.
-internal fun Modifier.jjOverlayPanel(colors: JJColors, shape: Shape = JJShapes.medium): Modifier =
-    background(colors.overlaySurface, shape).border(1.dp, colors.flyoutBorder, shape)
+internal val playerOverlayTextShadow = Shadow(
+    color = Color.Black.copy(alpha = 0.65f),
+    offset = Offset(0f, 1f),
+    blurRadius = 6f
+)
+
+// Draw-only chrome lets gestures in the gaps between controls reach the video.
+internal fun Modifier.playerOverlayPill(fillAlpha: Float = 0.42f): Modifier =
+    background(Color.Black.copy(alpha = fillAlpha), CircleShape)
+        .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
 
 @Composable
 fun JJCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {

@@ -28,6 +28,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
@@ -35,10 +36,8 @@ import androidx.compose.runtime.SideEffect
 import dev.jj.player.player.engine.PlaybackEngines
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -50,6 +49,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,12 +57,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import dev.jj.player.ui.icons.AspectRatio
 import dev.jj.player.ui.icons.Audiotrack
 import androidx.compose.material.icons.filled.Info
@@ -81,7 +78,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -98,12 +94,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -111,10 +111,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -172,7 +175,8 @@ import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.JJTheme
 import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
-import dev.jj.player.ui.theme.jjOverlayPanel
+import dev.jj.player.ui.theme.playerOverlayPill
+import dev.jj.player.ui.theme.playerOverlayTextShadow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -272,6 +276,10 @@ class PlayerActivity : ComponentActivity() {
             Toast.makeText(this, R.string.invalid_intent_toast, Toast.LENGTH_SHORT).show()
             finish()
             return
+        }
+        onBackPressedDispatcher.addCallback(this) {
+            engineFlow.value?.state?.value?.let(::persistCurrentState)
+            finishWithOptionalResult("user")
         }
         prepareAndOpen(initialRequest)
 
@@ -403,10 +411,6 @@ class PlayerActivity : ComponentActivity() {
                     volumeController = volumeController,
                     videoLayout = layout,
                     onSystemBarsHide = ::hideSystemBars,
-                    onBack = {
-                        engine?.state?.value?.let(::persistCurrentState)
-                        finishWithOptionalResult("user")
-                    },
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
                     onSavePlaybackPosition = { engine?.state?.value?.let(::persistCurrentState) },
@@ -1195,7 +1199,6 @@ private fun PlayerGestureScreen(
     volumeController: VolumeController,
     videoLayout: PlaybackVideoLayout,
     onSystemBarsHide: () -> Unit,
-    onBack: () -> Unit,
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSavePlaybackPosition: () -> Unit,
@@ -1230,7 +1233,6 @@ private fun PlayerGestureScreen(
     val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
-    val colors = JJTheme.colors
 
     var overlayVisible by remember { mutableStateOf(true) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
@@ -1729,6 +1731,24 @@ private fun PlayerGestureScreen(
         )
 
         Box(modifier = Modifier.fillMaxSize()) {
+            if (showControls) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(88.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.40f), Color.Transparent)))
+                )
+            }
+            if (showSeekBar) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))))
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1738,76 +1758,61 @@ private fun PlayerGestureScreen(
             ) {
                 if (showControls) {
                     val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
-                    val controlSize = Modifier.size(40.dp)
                     Row(
-                        modifier = Modifier
-                            .widthIn(max = 860.dp)
-                            .fillMaxWidth()
-                            .jjOverlayPanel(colors)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; onBack() }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                tint = colors.textPrimary
-                            )
-                        }
                         Text(
                             text = state.title,
-                            color = colors.textPrimary,
-                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall.copy(shadow = playerOverlayTextShadow),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
                         )
-                        Surface(
-                            onClick = { overlayInteractionTick++; showDecoderDialog = true },
-                            color = colors.accentSubtle,
-                            contentColor = colors.accent,
-                            shape = JJShapes.small,
-                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        ) {
+                        PlayerActionPill {
                             Text(
                                 text = state.requestedDecoderMode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { overlayInteractionTick++; showDecoderDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                             )
-                        }
-                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showSpuDialog = true }) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    imageVector = Icons.Filled.Subtitles,
-                                    contentDescription = stringResource(R.string.subtitles),
-                                    tint = if (subtitleActive) colors.accent else colors.textPrimary
-                                )
-                                if (subtitleActive) {
-                                    Box(Modifier.align(Alignment.BottomCenter).size(8.dp, 2.dp).background(colors.accent, CircleShape))
+                            IconButton(
+                                modifier = Modifier.size(38.dp),
+                                onClick = { overlayInteractionTick++; showSpuDialog = true }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Subtitles,
+                                        contentDescription = stringResource(R.string.subtitles),
+                                        tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f)
+                                    )
+                                    if (subtitleActive) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .size(6.dp, 2.dp)
+                                                .background(Color.White, CircleShape)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showAudioDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Audiotrack,
-                                contentDescription = stringResource(R.string.audio),
-                                tint = colors.textPrimary
-                            )
-                        }
-                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showInfoDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Info,
-                                contentDescription = stringResource(R.string.media_info),
-                                tint = colors.textPrimary
-                            )
-                        }
-                        IconButton(modifier = controlSize, onClick = { overlayInteractionTick++; showToolsDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = stringResource(R.string.more_options),
-                                tint = colors.textPrimary
-                            )
+                            PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
+                                overlayInteractionTick++
+                                showAudioDialog = true
+                            }
+                            PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
+                                overlayInteractionTick++
+                                showInfoDialog = true
+                            }
+                            PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                                overlayInteractionTick++
+                                showToolsDialog = true
+                            }
                         }
                     }
                 }
@@ -1819,16 +1824,9 @@ private fun PlayerGestureScreen(
                     transientInfoMsg
                 }
                 if (!inPipMode && bottomInfoMsg != null) {
-                    val pillShape = RoundedCornerShape(8.dp)
-                    Text(
-                        text = bottomInfoMsg,
-                        color = colors.textPrimary,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier
-                            .padding(bottom = if (showSeekBar) 8.dp else 64.dp)
-                            .background(colors.tooltipBg, pillShape)
-                            .border(1.dp, colors.flyoutBorder, pillShape)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    PlayerInfoPill(
+                        label = bottomInfoMsg,
+                        modifier = Modifier.padding(bottom = if (showSeekBar) 4.dp else 64.dp)
                     )
                 }
 
@@ -1838,13 +1836,9 @@ private fun PlayerGestureScreen(
                     onTrackWidthChanged = { seekBarWidthPx = it },
                     displayPosMs = displayPosMs,
                     durationMs = state.durationMs,
-                    playbackRate = state.playbackRate,
                     showRemainingTime = showRemainingTime,
                     isScrubbing = isScrubbing,
                     activeSeekHud = activeSeekHud,
-                    abStartMs = abStartMs,
-                    abEndMs = abEndMs,
-                    sleepTimerRemainingSec = sleepTimerRemainingSec,
                     canJump = canJump,
                     onJump = { showTimeDialog = true },
                     onToggleRemainingTime = {
@@ -1878,41 +1872,36 @@ private fun PlayerGestureScreen(
                         scrubPrecision = PrecisionLevel.NORMAL
                         revertSeekPreview(seekBarStartMs)
                     }
-                ) {
-                    if (showControls) {
-                        JJHorizontalDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { overlayInteractionTick++; isLocked = true }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = stringResource(R.string.lock_screen),
-                                    tint = colors.textPrimary
-                                )
+                )
+                if (showControls) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PlayerStatusBadges(
+                            abStartMs = abStartMs,
+                            abEndMs = abEndMs,
+                            sleepTimerRemainingSec = sleepTimerRemainingSec,
+                            playbackRate = state.playbackRate,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PlayerActionPill {
+                            PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
+                                overlayInteractionTick++
+                                isLocked = true
                             }
-                            IconButton(onClick = { overlayInteractionTick++; onEnterPip() }) {
-                                Icon(
-                                    imageVector = Icons.Filled.PictureInPictureAlt,
-                                    contentDescription = stringResource(R.string.pip_mode),
-                                    tint = colors.textPrimary
-                                )
+                            PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
+                                overlayInteractionTick++
+                                onEnterPip()
                             }
-                            IconButton(onClick = { overlayInteractionTick++; onCycleAspect() }) {
-                                Icon(
-                                    imageVector = Icons.Filled.AspectRatio,
-                                    contentDescription = stringResource(R.string.aspect_ratio),
-                                    tint = colors.textPrimary
-                                )
+                            PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
+                                overlayInteractionTick++
+                                onCycleAspect()
                             }
-                            IconButton(onClick = { overlayInteractionTick++; onToggleRotation() }) {
-                                Icon(
-                                    imageVector = Icons.Filled.ScreenRotation,
-                                    contentDescription = stringResource(R.string.orientation_mode),
-                                    tint = colors.textPrimary
-                                )
+                            PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
+                                overlayInteractionTick++
+                                onToggleRotation()
                             }
                         }
                     }
@@ -1924,76 +1913,55 @@ private fun PlayerGestureScreen(
                 CircularProgressIndicator(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(if (showControls) 76.dp else 48.dp)
+                        .size(if (showControls) 68.dp else 44.dp)
                         .semantics { contentDescription = bufferingLabel },
-                    color = colors.accent,
-                    trackColor = colors.overlaySurface
+                    color = Color.White.copy(alpha = 0.90f),
+                    trackColor = Color.White.copy(alpha = 0.20f)
                 )
             }
 
             if (showControls) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        onClick = {
-                            overlayInteractionTick++
-                            if (state.positionMs >= 3_000L || !hasPrevious) {
-                                seekTo(0L)
-                            } else {
-                                onPreviousVideo()
-                            }
-                        },
-                        shape = CircleShape,
-                        color = colors.overlaySurface,
-                        border = BorderStroke(1.dp, colors.flyoutBorder),
-                        modifier = Modifier.size(48.dp)
+                    PlaybackOverlayButton(
+                        icon = Icons.Filled.SkipPrevious,
+                        label = stringResource(R.string.previous_video),
+                        diameter = 44.dp,
+                        iconSize = 24.dp,
+                        fillAlpha = 0.34f
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.SkipPrevious,
-                                contentDescription = stringResource(R.string.previous_video),
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(28.dp)
-                            )
+                        overlayInteractionTick++
+                        if (state.positionMs >= 3_000L || !hasPrevious) {
+                            seekTo(0L)
+                        } else {
+                            onPreviousVideo()
                         }
                     }
 
-                    Surface(
-                        onClick = { overlayInteractionTick++; onTogglePlayPause() },
-                        shape = CircleShape,
-                        color = colors.accent,
-                        border = BorderStroke(1.dp, colors.controlBorder),
-                        modifier = Modifier.size(64.dp)
+                    PlaybackOverlayButton(
+                        icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        label = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
+                        diameter = 58.dp,
+                        iconSize = 32.dp,
+                        fillAlpha = 0.42f
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
+                        overlayInteractionTick++
+                        onTogglePlayPause()
                     }
 
-                    Surface(
-                        onClick = { overlayInteractionTick++; onNextVideo() },
-                        enabled = hasNext,
-                        shape = CircleShape,
-                        color = colors.overlaySurface,
-                        border = BorderStroke(1.dp, colors.flyoutBorder),
-                        modifier = Modifier.size(48.dp)
+                    PlaybackOverlayButton(
+                        icon = Icons.Filled.SkipNext,
+                        label = stringResource(R.string.next_video),
+                        diameter = 44.dp,
+                        iconSize = 24.dp,
+                        fillAlpha = 0.34f,
+                        enabled = hasNext
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.SkipNext,
-                                contentDescription = stringResource(R.string.next_video),
-                                tint = if (hasNext) colors.textPrimary else colors.textDisabled,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
+                        overlayInteractionTick++
+                        onNextVideo()
                     }
                 }
             }
@@ -2492,7 +2460,6 @@ private fun VlcDialogOverlay(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BottomSeekBarContainer(
     visible: Boolean,
@@ -2500,109 +2467,168 @@ private fun BottomSeekBarContainer(
     onTrackWidthChanged: (Int) -> Unit,
     displayPosMs: Long,
     durationMs: Long,
-    playbackRate: Float,
     showRemainingTime: Boolean,
     isScrubbing: Boolean,
     activeSeekHud: GestureHudState.Seek?,
-    abStartMs: Long?,
-    abEndMs: Long?,
-    sleepTimerRemainingSec: Int?,
     canJump: Boolean,
     onJump: () -> Unit,
     onToggleRemainingTime: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
-    onScrubCancel: () -> Unit,
-    utilityContent: @Composable () -> Unit
+    onScrubCancel: () -> Unit
 ) {
-    val colors = JJTheme.colors
+    val rightTimeText = if (showRemainingTime && durationMs > 0L) {
+        "-${formatDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
+    } else {
+        formatDuration(durationMs)
+    }
+    val timeStyle = MaterialTheme.typography.labelMedium.merge(JJTabularStyle)
+        .copy(shadow = playerOverlayTextShadow)
     Column(
-        modifier = Modifier
-            .widthIn(max = 860.dp)
-            .fillMaxWidth()
-            .then(if (visible) Modifier.jjOverlayPanel(colors) else Modifier)
-            .padding(horizontal = 12.dp, vertical = if (visible) 8.dp else 0.dp)
-            .onSizeChanged { onTrackWidthChanged(it.width) }
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (!visible) return@Column
-
-        PrecisionSeekBar(
-            positionMs = displayPosMs,
-            durationMs = durationMs,
-            canScrub = canScrub,
-            isSeeking = isScrubbing || activeSeekHud != null,
-            onScrubStart = onScrubStart,
-            onScrubMove = onScrubMove,
-            onScrubFinish = onScrubFinish,
-            onScrubCancel = onScrubCancel
-        )
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val rightTimeText = if (showRemainingTime && durationMs > 0L) {
-                    "-${formatDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
-                } else {
-                    formatDuration(durationMs)
-                }
-                Text(
-                    text = formatDuration(displayPosMs),
-                    color = colors.textPrimary,
-                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle),
-                    modifier = Modifier.clickable(enabled = canJump, onClickLabel = stringResource(R.string.jump_time), onClick = onJump)
-                )
-                Text(
-                    text = "/ $rightTimeText",
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle),
-                    modifier = Modifier.clickable(onClick = onToggleRemainingTime)
-                )
-                if (activeSeekHud != null) {
-                    val deltaMs = displayPosMs - activeSeekHud.startPositionMs
-                    val sign = if (deltaMs >= 0L) "+" else "-"
-                    Text(
-                        text = "($sign${formatDuration(abs(deltaMs))})",
-                        color = colors.seeking,
-                        style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle)
-                    )
-                }
-            }
-            if (abStartMs != null) {
-                val abLabel = if (abEndMs != null) {
-                    "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
-                } else {
-                    "A ${formatDuration(abStartMs)}~"
-                }
-                PlayerStatusPill(abLabel)
-            }
-            if (sleepTimerRemainingSec != null) {
-                PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, (sleepTimerRemainingSec + 59) / 60))
-            }
-            if (playbackRate != 1f) {
-                PlayerStatusPill(stringResource(R.string.playback_rate_value, playbackRate))
-            }
+        if (visible && activeSeekHud != null) {
+            val deltaMs = displayPosMs - activeSeekHud.startPositionMs
+            val sign = if (deltaMs >= 0L) "+" else "-"
+            PlayerInfoPill(
+                label = "$sign${formatDuration(abs(deltaMs))}",
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
         }
+        // Keep measuring the track while hidden so the first swipe has the correct scale.
+        val visibilityModifier = if (visible) Modifier else Modifier
+            .height(0.dp)
+            .clipToBounds()
+            .clearAndSetSemantics {}
+        Row(
+            modifier = Modifier.fillMaxWidth().then(visibilityModifier),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val jumpModifier = if (visible) {
+                Modifier.clickable(
+                    enabled = canJump,
+                    onClickLabel = stringResource(R.string.jump_time),
+                    onClick = onJump
+                )
+            } else {
+                Modifier
+            }
+            Text(formatDuration(displayPosMs), color = Color.White, style = timeStyle, modifier = jumpModifier)
+            PrecisionSeekBar(
+                positionMs = displayPosMs,
+                durationMs = durationMs,
+                canScrub = canScrub,
+                isSeeking = isScrubbing || activeSeekHud != null,
+                onScrubStart = onScrubStart,
+                onScrubMove = onScrubMove,
+                onScrubFinish = onScrubFinish,
+                onScrubCancel = onScrubCancel,
+                modifier = Modifier.weight(1f).onSizeChanged { onTrackWidthChanged(it.width) }
+            )
+            Text(
+                text = rightTimeText,
+                color = Color.White.copy(alpha = 0.90f),
+                style = timeStyle,
+                modifier = if (visible) Modifier.clickable(onClick = onToggleRemainingTime) else Modifier
+            )
+        }
+    }
+}
 
-        utilityContent()
+@Composable
+private fun PlayerActionPill(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.playerOverlayPill().padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+@Composable
+private fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(modifier = Modifier.size(38.dp), onClick = onClick) {
+        Icon(icon, contentDescription = label, tint = Color.White)
+    }
+}
+
+@Composable
+private fun PlaybackOverlayButton(
+    icon: ImageVector,
+    label: String,
+    diameter: Dp,
+    iconSize: Dp,
+    fillAlpha: Float,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(diameter)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = if (enabled) fillAlpha else 0.20f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = Color.White.copy(alpha = if (enabled) 1f else 0.38f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun PlayerInfoPill(label: String, modifier: Modifier = Modifier) {
+    Text(
+        text = label,
+        color = Color.White,
+        style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle),
+        modifier = modifier.playerOverlayPill(fillAlpha = 0.50f).padding(horizontal = 14.dp, vertical = 6.dp)
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlayerStatusBadges(
+    abStartMs: Long?,
+    abEndMs: Long?,
+    sleepTimerRemainingSec: Int?,
+    playbackRate: Float,
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (abStartMs != null) {
+            val abLabel = if (abEndMs != null) {
+                "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
+            } else {
+                "A ${formatDuration(abStartMs)}~"
+            }
+            PlayerStatusPill(abLabel)
+        }
+        if (sleepTimerRemainingSec != null) {
+            PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, (sleepTimerRemainingSec + 59) / 60))
+        }
+        if (playbackRate != 1f) {
+            PlayerStatusPill(stringResource(R.string.playback_rate_value, playbackRate))
+        }
     }
 }
 
 @Composable
 private fun PlayerStatusPill(label: String) {
-    val colors = JJTheme.colors
     Text(
         text = label,
-        color = colors.accent,
+        color = Color.White,
         style = MaterialTheme.typography.labelSmall.merge(JJTabularStyle),
-        modifier = Modifier.background(colors.accentSubtle, JJShapes.small).padding(horizontal = 6.dp, vertical = 2.dp)
+        modifier = Modifier.playerOverlayPill().padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
 
@@ -2615,7 +2641,8 @@ private fun PrecisionSeekBar(
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
-    onScrubCancel: () -> Unit
+    onScrubCancel: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current.density
     val barController = remember { SeekBarPrecisionController() }
@@ -2625,79 +2652,69 @@ private fun PrecisionSeekBar(
     val latestOnFinish by rememberUpdatedState(onScrubFinish)
     val latestOnCancel by rememberUpdatedState(onScrubCancel)
 
-    val colors = JJTheme.colors
-    val activeColor = if (isSeeking) colors.seeking else colors.accent
-    val trackBgColor = if (canScrub || isSeeking) colors.trackBg else colors.trackDisabled
+    val trackBgColor = Color.White.copy(alpha = if (canScrub || isSeeking) 0.30f else 0.16f)
     val fraction = if (durationMs > 0L) {
         (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
 
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .pointerInput(canScrub) {
-                if (!canScrub) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val curDuration = latestDurationMs
-                    if (curDuration <= 0L) return@awaitEachGesture
-                    val startTarget = barController.onDown(
-                        x = down.position.x,
-                        y = down.position.y,
-                        barWidthPx = size.width.toFloat(),
-                        density = density,
-                        durationMs = curDuration
-                    )
-                    latestOnStart(startTarget)
-                    down.consume()
+    val scrubModifier = if (canScrub) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val curDuration = latestDurationMs
+                if (curDuration <= 0L) return@awaitEachGesture
+                val startTarget = barController.onDown(
+                    x = down.position.x,
+                    y = down.position.y,
+                    barWidthPx = size.width.toFloat(),
+                    density = density,
+                    durationMs = curDuration
+                )
+                latestOnStart(startTarget)
+                down.consume()
 
-                    var finished = false
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!pointer.pressed) {
-                                if (pointer.isConsumed) break
-                                finished = true
-                                val update = barController.onMove(pointer.position.x, pointer.position.y)
-                                latestOnFinish(update.targetMs)
-                                break
-                            }
+                var finished = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!pointer.pressed) {
+                            if (pointer.isConsumed) break
+                            finished = true
                             val update = barController.onMove(pointer.position.x, pointer.position.y)
-                            latestOnMove(update.targetMs, update.precision, update.precisionChanged)
-                            pointer.consume()
+                            latestOnFinish(update.targetMs)
+                            break
                         }
-                    } finally {
-                        if (!finished) {
-                            latestOnCancel()
-                        }
+                        val update = barController.onMove(pointer.position.x, pointer.position.y)
+                        latestOnMove(update.targetMs, update.precision, update.precisionChanged)
+                        pointer.consume()
+                    }
+                } finally {
+                    if (!finished) {
+                        latestOnCancel()
                     }
                 }
             }
-    ) {
-        val centerY = size.height * 0.5f
-        val thumbX = size.width * fraction
-        val trackHeightPx = 6.dp.toPx()
-        val corner = CornerRadius(trackHeightPx / 2f)
-        val thumbRadiusPx = (if (isSeeking) 9.dp else 7.dp).toPx()
-        val trackTop = Offset(0f, centerY - trackHeightPx / 2f)
-        val thumbCenter = Offset(thumbX, centerY)
-        val borderWidth = 1.dp.toPx()
-
-        drawRoundRect(trackBgColor, trackTop, Size(size.width, trackHeightPx), corner)
-        if (thumbX > 0f) {
-            drawRoundRect(activeColor, trackTop, Size(thumbX, trackHeightPx), corner)
         }
-        drawCircle(activeColor, radius = thumbRadiusPx, center = thumbCenter)
-        drawCircle(
-            color = colors.thumbBorder,
-            radius = thumbRadiusPx - borderWidth / 2f,
-            center = thumbCenter,
-            style = Stroke(borderWidth)
-        )
+    } else {
+        Modifier
+    }
+
+    Canvas(modifier = modifier.height(36.dp).then(scrubModifier)) {
+        val progressWidth = size.width * fraction
+        val trackHeightPx = (if (isSeeking) 9.dp else 7.dp).toPx().coerceAtMost(size.height)
+        val corner = CornerRadius(trackHeightPx / 2f)
+        val trackTop = Offset(0f, (size.height - trackHeightPx) / 2f)
+        val trackSize = Size(size.width, trackHeightPx)
+
+        drawRoundRect(trackBgColor, trackTop, trackSize, corner)
+        if (progressWidth > 0f) {
+            clipRect(right = progressWidth) {
+                drawRoundRect(Color.White, trackTop, trackSize, corner)
+            }
+        }
     }
 }
 
