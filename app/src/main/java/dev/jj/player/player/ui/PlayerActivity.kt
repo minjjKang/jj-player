@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import dev.jj.player.ui.icons.Pause
+import dev.jj.player.ui.icons.PhotoCamera
 import dev.jj.player.ui.icons.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import dev.jj.player.ui.icons.ScreenRotation
@@ -1844,6 +1845,10 @@ private fun PlayerGestureScreen(
                                     overlayInteractionTick++
                                     showInfoDialog = true
                                 }
+                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                                    overlayInteractionTick++
+                                    showToolsDialog = true
+                                }
                             }
                         }
                     }
@@ -1934,9 +1939,9 @@ private fun PlayerGestureScreen(
                                     overlayInteractionTick++
                                     onEnterPip()
                                 }
-                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                                PlayerActionButton(Icons.Filled.PhotoCamera, stringResource(R.string.screenshot)) {
                                     overlayInteractionTick++
-                                    showToolsDialog = true
+                                    onTakeScreenshot()
                                 }
                             }
                             PlayerActionPill(compact = true) {

@@ -254,6 +254,40 @@ private val filledPause: ImageVector by lazy {
     }
 }
 
+val Icons.Filled.PhotoCamera: ImageVector get() = filledPhotoCamera
+
+private val filledPhotoCamera: ImageVector by lazy {
+    materialIcon(name = "Filled.PhotoCamera") {
+        materialPath {
+            moveTo(8.8f, 12.0f)
+            arcToRelative(3.2f, 3.2f, 0f, true, true, 6.4f, 0f)
+            arcToRelative(3.2f, 3.2f, 0f, true, true, -6.4f, 0f)
+        }
+        materialPath {
+            moveTo(9.0f, 2.0f)
+            lineTo(7.17f, 4.0f)
+            lineTo(4.0f, 4.0f)
+            curveToRelative(-1.1f, 0f, -2.0f, 0.9f, -2.0f, 2.0f)
+            verticalLineToRelative(12.0f)
+            curveToRelative(0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+            horizontalLineToRelative(16.0f)
+            curveToRelative(1.1f, 0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            lineTo(22.0f, 6.0f)
+            curveToRelative(0f, -1.1f, -0.9f, -2.0f, -2.0f, -2.0f)
+            horizontalLineToRelative(-3.17f)
+            lineTo(15.0f, 2.0f)
+            lineTo(9.0f, 2.0f)
+            close()
+            moveTo(12.0f, 17.0f)
+            curveToRelative(-2.76f, 0f, -5.0f, -2.24f, -5.0f, -5.0f)
+            reflectiveCurveToRelative(2.24f, -5.0f, 5.0f, -5.0f)
+            reflectiveCurveToRelative(5.0f, 2.24f, 5.0f, 5.0f)
+            reflectiveCurveToRelative(-2.24f, 5.0f, -5.0f, 5.0f)
+            close()
+        }
+    }
+}
+
 val Icons.Filled.PictureInPictureAlt: ImageVector get() = filledPictureInPictureAlt
 
 private val filledPictureInPictureAlt: ImageVector by lazy {
