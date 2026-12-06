@@ -64,6 +64,48 @@ class HttpPageCacheTest {
     }
 
     @Test
+    fun warmSeekRangeCoalescesPagesCapsRequestsAndClampsAtEof() {
+        val page = HttpPageCache.PAGE_SIZE
+        val size = 35 * page + 17
+        val requests = ConcurrentLinkedQueue<IntRange>()
+        val origin = URL(null, "http://media.invalid/video", object : URLStreamHandler() {
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                private val bounds by lazy {
+                    val (start, end) = getRequestProperty("Range").removePrefix("bytes=").split('-')
+                    start.toInt()..end.toInt()
+                }
+
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode() = HTTP_PARTIAL
+                override fun getHeaderField(name: String) =
+                    if (name == "Content-Range") "bytes ${bounds.first}-${bounds.last}/$size" else null
+
+                override fun getInputStream(): java.io.InputStream {
+                    requests.add(bounds)
+                    return ByteArray(bounds.last - bounds.first + 1).inputStream()
+                }
+            }
+        })
+        HttpPageCache(origin, null).use { cache ->
+            cache.warmSeekRange(0, Long.MAX_VALUE) // Length is unknown until the first response.
+            cache.page(0)
+            cache.warmSeekRange(-1, size.toLong())
+            cache.warmSeekRange(2L * page, page.toLong())
+            cache.warmSeekRange(size.toLong(), Long.MAX_VALUE)
+            cache.warmSeekRange(2L * page + 1, Long.MAX_VALUE)
+            cache.warmSeekRange(2L * page, 33L * page)
+            assertEquals(page, cache.page(33).size)
+            assertEquals(listOf(0 until page, 2 * page until 34 * page), requests.toList())
+
+            cache.warmSeekRange(34L * page, Long.MAX_VALUE)
+            assertEquals(17, cache.page(35).size)
+            assertEquals(listOf(0 until page, 2 * page until 34 * page, 34 * page until size), requests.toList())
+        }
+    }
+
+    @Test
     fun tailRangeIsClampedToKnownMediaLength() {
         val page = HttpPageCache.PAGE_SIZE
         val tailBytes = 57_311

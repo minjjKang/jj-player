@@ -19,9 +19,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.SeekParameters
@@ -78,9 +80,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalApi::class)
 internal class ExoPlayerEngine(
     private val context: Context,
     private val config: VlcEngineConfig
@@ -132,7 +135,7 @@ internal class ExoPlayerEngine(
             ) return null
             return HttpPageCache(URL(uri.toString()), agent, referer, progressiveReadAhead = true)
         }
-        @OptIn(androidx.media3.common.util.ExperimentalApi::class)
+        @OptIn(ExperimentalApi::class)
         private fun buildPlayer(context: Context, renderers: PlaybackRenderers = PlaybackRenderers(context)): BuiltPlayer {
             val loadControl = object : DefaultLoadControl(
                 DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
@@ -184,7 +187,7 @@ internal class ExoPlayerEngine(
 
     private object CachedMedia
 
-    @OptIn(androidx.media3.common.util.ExperimentalApi::class)
+    @OptIn(ExperimentalApi::class)
     private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
         @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
         @Volatile var subtitleDelayUs: Long = 0L
@@ -346,6 +349,12 @@ internal class ExoPlayerEngine(
     private lateinit var keyframes: ScrubKeyframes
     val firstFrame = MutableStateFlow(false)
     private var prefetched = false
+    private val skipPrefetch = SkipPrefetch()
+    private var skipDeltaMs = 10_000L
+    private var abRepeat: Pair<Long, Long>? = null
+    private var abLoopMessage: PlayerMessage? = null
+    private var frameStepScrubbing = false
+    private val finishFrameStep = Runnable { endFrameStepScrub() }
     private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
     private data class ExternalSubtitle(val playbackUri: Uri, val sourceUri: Uri?, val label: String, val mimeType: String)
     private var discoveredSidecars: Sidecars? = null
@@ -397,6 +406,13 @@ internal class ExoPlayerEngine(
     private val tick = object : Runnable {
         override fun run() {
             publish()
+            val pages = cache
+            if (pages != null && !scrubPlayback.isActive && player.isPlaying) {
+                val offsets = skipPrefetch.offsets(currentPositionMs(), player.duration, skipDeltaMs) {
+                    keyframes.seekOffset(it, fast = false)
+                }
+                if (offsets.isNotEmpty()) pages.prefetch(offsets)
+            }
             handler.postDelayed(this, 250)
         }
     }
@@ -467,9 +483,11 @@ internal class ExoPlayerEngine(
                 reason: Int
             ) {
                 output?.invalidateAssPosition()
+                skipPrefetch.resetPosition()
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) = updateVideoSize(videoSize)
             override fun onRenderedFirstFrame() {
+                if (!firstFrame.value) abRepeat?.let { warmSeekGop(it.first) }
                 firstFrame.value = true
                 if (!prefetched && cache != null) {
                     val offsets = keyframes.sampleOffsets()
@@ -554,6 +572,7 @@ internal class ExoPlayerEngine(
         externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?, subtitleSourceUris: List<Uri>
     ) {
         if (state.value.uri != null) stop()
+        setAbRepeat(null, null)
         networkFontUris = null
         assFonts = AssFontResolver(config.subtitleFontDirectory?.let { File(it, "font.ttf") }, uri) {
             output?.invalidateAssFonts()
@@ -648,6 +667,7 @@ internal class ExoPlayerEngine(
                 cache = null
                 val directMedia = wrapWithSubtitles(videoBuilder(false))
                 player.setMediaSource(directMedia, currentPositionMs().coerceAtLeast(startPositionMs.coerceAtLeast(0)))
+                abRepeat?.let { setAbRepeat(it.first, it.second) }
                 player.prepare()
             }
         } else null
@@ -742,6 +762,7 @@ internal class ExoPlayerEngine(
         val media = wrapWithSubtitles(builder(cache != null))
         if (forceDecoderReinit) player.stop()
         player.setMediaSource(media, position)
+        abRepeat?.let { setAbRepeat(it.first, it.second) }
         player.prepare()
     }
 
@@ -795,6 +816,7 @@ internal class ExoPlayerEngine(
     }
 
     override fun onBackground(keepAudioPlaying: Boolean) {
+        endFrameStepScrub()
         val wasPlaying = playbackRequested || resumeAfterPreview
         scrubPlayback.end(resumePlayback = keepAudioPlaying)
         if (!keepAudioPlaying) {
@@ -818,6 +840,7 @@ internal class ExoPlayerEngine(
     }
     override fun previewGeneration() = decoderReadyCount()
     override fun play() {
+        endFrameStepScrub()
         if (!scrubPlayback.isActive) player.play()
     }
     override fun pause() {
@@ -838,12 +861,35 @@ internal class ExoPlayerEngine(
         resumeAfterPreview = false
     }
     override fun seekTo(positionMs: Long, fast: Boolean) {
-        cache?.let { pages -> keyframes.seekOffset(positionMs, fast)?.let(pages::warmSeek) }
+        endFrameStepScrub()
+        if (fast || scrubPlayback.isActive) {
+            cache?.let { pages -> keyframes.seekOffset(positionMs, fast)?.let(pages::warmSeek) }
+        } else {
+            warmSeekGop(positionMs)
+        }
+        seekPlayerTo(positionMs, fast)
+    }
+
+    private fun warmSeekGop(positionMs: Long) {
+        val pages = cache ?: return
+        val range = keyframes.seekRange(positionMs, fast = false) ?: return
+        if (range.first == range.last) {
+            pages.warmSeek(range.first)
+        } else {
+            pages.warmSeekRange(range.first, range.last)
+        }
+    }
+
+    private fun seekPlayerTo(positionMs: Long, fast: Boolean) {
+        built.renderers.fastPollUntilMs = maxOf(
+            built.renderers.fastPollUntilMs, SystemClock.elapsedRealtime() + 450L
+        )
         val parameters = if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
         if (player.seekParameters != parameters) player.setSeekParameters(parameters)
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
     fun beginScrub() {
+        endFrameStepScrub()
         if (BuildConfig.DEBUG) {
             benchScrubbing = true
             benchAwaitingResume = false
@@ -902,10 +948,73 @@ internal class ExoPlayerEngine(
         return keyframes.samples(targetMs, track.id)
     }
 
+    override fun nearestKeyframeMs(positionMs: Long): Long? = videoSyncSamples(positionMs)?.nearestMs
+
+    fun commitDoubleTapSeek(targetMs: Long) {
+        val position = currentPositionMs()
+        val previewResolved = player.playbackState != Player.STATE_BUFFERING
+        val syncNearTarget = nearestKeyframeMs(targetMs)?.let { abs(it - targetMs) <= 40L } == true
+        // During buffering, Media3 can report the requested position before resolving the sync seek.
+        if (abs(position - targetMs) > 40L || (!previewResolved && !syncNearTarget)) {
+            seekTo(targetMs, fast = false)
+        }
+    }
+
+    fun setSkipPrefetchDeltaMs(deltaMs: Long) {
+        if (skipDeltaMs == deltaMs) return
+        skipDeltaMs = deltaMs
+        skipPrefetch.resetPosition()
+    }
+
+    override fun setAbRepeat(startMs: Long?, endMs: Long?) {
+        abLoopMessage?.cancel()
+        abLoopMessage = null
+        abRepeat = null
+        if (startMs == null || endMs == null || startMs < 0L || endMs <= startMs ||
+            player.mediaItemCount == 0
+        ) return
+
+        val interval = startMs to endMs
+        abRepeat = interval
+        warmSeekGop(startMs)
+        abLoopMessage = player.createMessage { _, _ ->
+            if (abRepeat === interval && player.playWhenReady && !scrubPlayback.isActive) {
+                seekTo(startMs, fast = false)
+            }
+        }.setPosition(endMs).setDeleteAfterDelivery(false).setLooper(handler.looper).send()
+
+        if (player.isPlaying && currentPositionMs() >= endMs) seekTo(startMs, fast = false)
+    }
+
     override fun seekBy(deltaMs: Long) = seekTo(currentPositionMs() + deltaMs)
+
     override fun stepNextFrameApprox() {
+        val wasPaused = !player.playWhenReady
         pause()
-        seekBy((1000 / (state.value.videoMeta?.sourceFps ?: 30.0)).toLong().coerceAtLeast(1))
+        val current = currentPositionMs()
+        val fps = state.value.videoMeta?.sourceFps ?: 30.0
+        val frameMs = (1_000 / fps).toLong().coerceAtLeast(1)
+        val target = current + frameMs
+        val currentSync = if (wasPaused && !scrubPlayback.isActive) videoSyncSamples(current)?.precedingMs else null
+        if (target > current && currentSync != null && videoSyncSamples(target)?.precedingMs == currentSync
+        ) {
+            if (!frameStepScrubbing) {
+                frameStepScrubbing = true
+                player.setScrubbingModeEnabled(true)
+            }
+            handler.removeCallbacks(finishFrameStep)
+            handler.postDelayed(finishFrameStep, 350L)
+            seekPlayerTo(target, fast = false)
+        } else {
+            seekTo(target, fast = false)
+        }
+    }
+
+    private fun endFrameStepScrub() {
+        if (!frameStepScrubbing) return
+        frameStepScrubbing = false
+        handler.removeCallbacks(finishFrameStep)
+        player.setScrubbingModeEnabled(false)
     }
     override fun setAspectMode(mode: AspectMode) {
         mutableState.update { it.copy(aspectMode = mode) }
@@ -1079,6 +1188,8 @@ internal class ExoPlayerEngine(
     override fun dismissVlcDialog() = Unit
 
     override fun stop() {
+        setAbRepeat(null, null)
+        endFrameStepScrub()
         closeNativeAss()
         assFonts?.close()
         assFonts = null
@@ -1106,6 +1217,7 @@ internal class ExoPlayerEngine(
         cache = null
         firstFrame.value = false
         prefetched = false
+        skipPrefetch.clear()
         handler.removeCallbacks(tick)
         handler.removeCallbacks(resyncSeek)
         mutableState.value = PlayerState()

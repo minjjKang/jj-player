@@ -1,6 +1,7 @@
 package dev.jj.player.player.ui
 
 import android.net.Uri
+import dev.jj.player.media.HttpPageCache
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -42,6 +43,28 @@ class ScrubKeyframesTest {
             assertEquals(name, 1_500L, frames.nearestMs(1_626, videoTrack = 1))
             assertNull(frames.nearestMs(1_626, videoTrack = 2))
         }
+    }
+
+    @Test
+    fun `seek range covers both sync offsets for exact seeks and one for fast seeks`() = runBlocking {
+        val frames = ScrubKeyframes()
+        val targetMs = 1_626L
+        assertNull(frames.seekRange(targetMs, fast = false))
+        val file = folder.newFile("irregular.mp4")
+        javaClass.getResourceAsStream("/seek/irregular.mp4")!!.use { input ->
+            file.outputStream().use { input.copyTo(it) }
+        }
+        frames.loadIfNeeded(RuntimeEnvironment.getApplication(), Uri.fromFile(file), null, null)
+
+        val preceding = requireNotNull(frames.seekOffset(targetMs, fast = false))
+        val following = requireNotNull(frames.seekOffset(targetMs, fast = true))
+        assertTrue(following > preceding)
+        assertEquals(preceding..following, frames.seekRange(targetMs, fast = false))
+        assertEquals(following..following, frames.seekRange(targetMs, fast = true))
+
+        val lastGop = requireNotNull(frames.seekRange(4_000L, fast = false))
+        assertEquals(requireNotNull(frames.seekOffset(4_000L, fast = false)), lastGop.first)
+        assertEquals(HttpPageCache.MAX_SEEK_RANGE_BYTES.toLong(), lastGop.last - lastGop.first + 1L)
     }
 
     @Test

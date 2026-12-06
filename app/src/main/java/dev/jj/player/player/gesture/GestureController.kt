@@ -63,6 +63,8 @@ class GestureController(
     private var doubleTapStartMs = 0L
     private var doubleTapPositionMs = 0L
     private var doubleTapDurationMs = 0L
+    private var continuingChain = false
+    private var needsExactChainCommit = false
 
     fun updateViewport(widthPx: Float, heightPx: Float, density: Float) {
         this.viewWidth = widthPx.coerceAtLeast(1f)
@@ -74,6 +76,8 @@ class GestureController(
         if (!isInAllowedBounds(x, y)) {
             if (isLocked) {
                 callback.onLockedTap()
+            } else if (state == State.DOUBLE_TAP_CHAIN) {
+                resetToIdle()
             }
             return
         }
@@ -83,7 +87,7 @@ class GestureController(
         }
 
         val continuingDoubleTap = state == State.TAP_CANDIDATE
-        val continuingChain = state == State.DOUBLE_TAP_CHAIN
+        continuingChain = state == State.DOUBLE_TAP_CHAIN
         isSecondTapCandidate = continuingDoubleTap || continuingChain
         if (!continuingChain) doubleTapPositionMs = snapshot.positionMs
         doubleTapDurationMs = snapshot.durationMs
@@ -110,13 +114,18 @@ class GestureController(
                 val slopPx = config.touchSlopDp * density
                 if (dist < slopPx) return
 
+                val seekStartMs = if (needsExactChainCommit) doubleTapPositionMs else snapshot.positionMs
+                if (continuingChain) {
+                    finishDoubleTapChain()
+                    callback.onHudChanged(null)
+                }
                 isSecondTapCandidate = false
                 val absDx = abs(dx)
                 val absDy = abs(dy)
 
                 if (absDx >= absDy * config.directionBias && config.enableSwipeSeek && snapshot.durationMs > 0L) {
                     state = State.SEEKING
-                    startSeekTimeMs = snapshot.positionMs
+                    startSeekTimeMs = seekStartMs
                     seekDurationMs = snapshot.durationMs
                     hitBoundary = false
                     callback.onSeekStart()
@@ -160,8 +169,7 @@ class GestureController(
                 if (isSecondTapCandidate && config.enableDoubleTap) {
                     handleDoubleTapUp(x)
                 } else {
-                    lastDoubleTapZone = null
-                    accumulatedDoubleTapMs = 0L
+                    finishDoubleTapChain()
                     if (toggleOverlayOnTap) callback.onToggleOverlay()
                     if (config.enableDoubleTap) {
                         toggledOverlayOnFirstTap = toggleOverlayOnTap
@@ -207,6 +215,7 @@ class GestureController(
     fun onPointerAdded(snapshot: PlaybackSnapshot) {
         if (isLocked || !config.enablePinchZoom) return
         if (state == State.PENDING || state == State.TAP_CANDIDATE) {
+            finishDoubleTapChain()
             isSecondTapCandidate = false
             toggledOverlayOnFirstTap = false
             currentZoom = snapshot.zoomScale
@@ -252,16 +261,16 @@ class GestureController(
     }
 
     fun onDoubleTapChainTimeout() {
-        if (state == State.DOUBLE_TAP_CHAIN) {
-            lastDoubleTapZone = null
-            accumulatedDoubleTapMs = 0L
-            state = State.IDLE
-            callback.onHudChanged(null)
-        }
+        if (state == State.DOUBLE_TAP_CHAIN) resetToIdle()
     }
 
     fun onLongPressTimeout() {
         if (isLocked || !config.enableLongPressSpeed) return
+        if (state == State.PENDING && continuingChain) {
+            finishDoubleTapChain()
+            isSecondTapCandidate = false
+            callback.onHudChanged(null)
+        }
         if (state == State.PENDING && !isSecondTapCandidate) {
             state = State.LONG_PRESS_SPEED
             callback.onRateOverrideStart(config.longPressSpeed)
@@ -283,10 +292,7 @@ class GestureController(
         }
 
         if (zone == DoubleTapZone.CENTER) {
-            lastDoubleTapZone = null
-            accumulatedDoubleTapMs = 0L
-            state = State.IDLE
-            callback.onHudChanged(null)
+            resetToIdle()
             callback.onTogglePlayPause()
             return
         }
@@ -304,7 +310,9 @@ class GestureController(
         lastDoubleTapZone = zone
         state = State.DOUBLE_TAP_CHAIN
         val target = (doubleTapStartMs + accumulatedDoubleTapMs).coerceIn(0L, doubleTapDurationMs)
-        doubleTapPositionMs = callback.onDoubleTapSeek(target)
+        val result = callback.onDoubleTapSeek(target, chaining = continuingChain)
+        doubleTapPositionMs = result.positionMs
+        needsExactChainCommit = result.needsExactCommit
         callback.onHudChanged(GestureHudState.DoubleTapSeek(zone, doubleTapPositionMs - doubleTapStartMs))
         triggerHaptic(HapticCue.STEP)
     }
@@ -356,7 +364,18 @@ class GestureController(
         }
     }
 
+    private fun finishDoubleTapChain() {
+        continuingChain = false
+        lastDoubleTapZone = null
+        accumulatedDoubleTapMs = 0L
+        if (needsExactChainCommit) {
+            needsExactChainCommit = false
+            callback.onDoubleTapChainEnd(doubleTapPositionMs)
+        }
+    }
+
     private fun resetToIdle() {
+        finishDoubleTapChain()
         isSecondTapCandidate = false
         toggledOverlayOnFirstTap = false
         state = State.IDLE

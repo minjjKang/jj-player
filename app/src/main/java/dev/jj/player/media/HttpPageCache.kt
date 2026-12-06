@@ -63,6 +63,24 @@ internal class HttpPageCache(
         }
     }
 
+    /** Warm an inclusive GOP range without blocking the caller or duplicating in-flight pages. */
+    fun warmSeekRange(startOffset: Long, endOffset: Long) {
+        synchronized(lock) {
+            if (closed || startOffset !in 0 until length || endOffset < startOffset) return
+            val first = startOffset / PAGE_SIZE
+            val last = minOf(endOffset / PAGE_SIZE, first + MAX_SEEK_RANGE_PAGES - 1, (length - 1) / PAGE_SIZE)
+            var cursor = first
+            while (cursor <= last && demandRanges < 3) {
+                if (!isPageAvailable(cursor)) {
+                    request(cursor, sequential = false, maxPages = (last - cursor + 1).toInt())
+                }
+                cursor++
+            }
+        }
+    }
+
+    private fun isPageAvailable(index: Long) = index in anchors || index in pages || index in loading
+
     fun page(index: Long): ByteArray {
         val task = synchronized(lock) {
             if (closed) throw IOException("Media closed")
@@ -97,15 +115,16 @@ internal class HttpPageCache(
     }
 
     /** Called under the cache lock. Reserve adjacent missing pages before starting upstream IO. */
-    private fun request(first: Long, sequential: Boolean): CompletableFuture<ByteArray> {
+    private fun request(
+        first: Long,
+        sequential: Boolean,
+        maxPages: Int = if (sequential && !scrubbing) sequentialReadPages else randomReadPages
+    ): CompletableFuture<ByteArray> {
         val result = CompletableFuture<ByteArray>()
         loading[first] = result
         var last = first
-        val maxPages = if (sequential && !scrubbing) sequentialReadPages else randomReadPages
         val finalPage = if (length < 0) first + maxPages - 1 else (length - 1) / PAGE_SIZE
-        while (last < finalPage && last - first + 1 < maxPages &&
-            !anchors.containsKey(last + 1) && !pages.containsKey(last + 1) && !loading.containsKey(last + 1)
-        ) {
+        while (last < finalPage && last - first + 1 < maxPages && !isPageAvailable(last + 1)) {
             loading[++last] = CompletableFuture()
         }
         demandRanges++
@@ -258,6 +277,8 @@ internal class HttpPageCache(
 
     companion object {
         const val PAGE_SIZE = 128 * 1024
+        private const val MAX_SEEK_RANGE_PAGES = 32
+        const val MAX_SEEK_RANGE_BYTES = MAX_SEEK_RANGE_PAGES * PAGE_SIZE
         private val RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
     }
 }

@@ -26,6 +26,7 @@ import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
+import dev.jj.player.media.HttpPageCache
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
@@ -66,11 +67,28 @@ internal class ScrubKeyframes(
 
     fun seekOffset(positionMs: Long, fast: Boolean): Long? {
         val current = index ?: return null
-        val timeUs = positionMs.coerceAtLeast(0) * 1_000L
+        val timeUs = positionMs.coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L
         val points = current.map.getSeekPoints(timeUs)
         return if (fast && points.second.timeUs - timeUs < timeUs - points.first.timeUs) {
             points.second.position
         } else points.first.position
+    }
+
+    fun seekRange(positionMs: Long, fast: Boolean): LongRange? {
+        if (fast) return seekOffset(positionMs, fast = true)?.let { it..it }
+        val current = index ?: return null
+        val timeUs = positionMs.coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L
+        val points = current.map.getSeekPoints(timeUs)
+        val start = points.first.position
+        val maxSpan = HttpPageCache.MAX_SEEK_RANGE_BYTES - 1L
+        val limit = start + minOf(maxSpan, Long.MAX_VALUE - start)
+        val end = if (points.first == points.second && timeUs > points.first.timeUs) {
+            // The final GOP has no following seek point. The cache clamps this range to EOF.
+            limit
+        } else {
+            points.second.position.coerceIn(start, limit)
+        }
+        return start..end
     }
 
     fun sampleOffsets(): List<Long> {

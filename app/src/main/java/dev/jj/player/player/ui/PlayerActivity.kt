@@ -151,6 +151,7 @@ import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
 import dev.jj.player.player.gesture.BrightnessController
+import dev.jj.player.player.gesture.DoubleTapSeekResult
 import dev.jj.player.player.gesture.GestureCallback
 import dev.jj.player.player.gesture.GestureConfig
 import dev.jj.player.player.gesture.GestureController
@@ -355,12 +356,16 @@ class PlayerActivity : ComponentActivity() {
                 engine?.clearFallbackNotice()
             }
 
-            // A-B repeat loop
-            LaunchedEffect(playerState.positionMs, uiAbStartMs, uiAbEndMs, playerState.isPlaying) {
-                val a = uiAbStartMs
-                val b = uiAbEndMs
-                if (a != null && b != null && b > a && playerState.isPlaying && playerState.positionMs >= b) {
-                    engine?.seekTo(a, fast = false)
+            LaunchedEffect(engine, uiAbStartMs, uiAbEndMs) {
+                engine?.setAbRepeat(uiAbStartMs, uiAbEndMs)
+            }
+            if (engine !is ExoPlayerEngine) {
+                LaunchedEffect(engine, playerState.positionMs, uiAbStartMs, uiAbEndMs, playerState.isPlaying) {
+                    val a = uiAbStartMs
+                    val b = uiAbEndMs
+                    if (a != null && b != null && b > a && playerState.isPlaying && playerState.positionMs >= b) {
+                        engine?.seekTo(a, fast = false)
+                    }
                 }
             }
 
@@ -1317,6 +1322,7 @@ private fun PlayerGestureScreen(
     }
     val latestPreview by rememberUpdatedState(preview)
     val snapEnabled = appSettings.fastScrubPlayback && canJump
+    val latestSnapEnabled by rememberUpdatedState(snapEnabled)
     val videoTracks = state.videoTracks.filter { it.id >= 0 }
     val videoTrack = if (videoTracks.size > 1) videoTracks.indexOfFirst { it.isSelected } else 0
     val hasVideo = state.videoMeta != null || videoTracks.isNotEmpty()
@@ -1329,7 +1335,14 @@ private fun PlayerGestureScreen(
             withContext(Dispatchers.IO) { keyframes.loadIfNeeded(context, uri, userAgent, referer) }
         }
     }
-    fun nearestKeyframeMs(positionMs: Long): Long? = snapTrack?.let { keyframes.nearestMs(positionMs, it) }
+    fun nearestKeyframeMs(positionMs: Long): Long? {
+        if (!latestSnapEnabled) return null
+        return if (engine is ExoPlayerEngine) {
+            engine.nearestKeyframeMs(positionMs)
+        } else {
+            snapTrack?.let { keyframes.nearestMs(positionMs, it) }
+        }
+    }
     val seekScrubber = remember(keyframes) {
         val uri = state.uri
         var submittedGeneration: Long? = null
@@ -1440,6 +1453,7 @@ private fun PlayerGestureScreen(
     var longPressJob by remember { mutableStateOf<Job?>(null) }
 
     val gestureController = remember(seekScrubber) {
+        val gestureUri = state.uri
         GestureController(
             config = gestureConfig,
             callback = object : GestureCallback {
@@ -1492,10 +1506,22 @@ private fun PlayerGestureScreen(
                     revertSeekPreview(startPositionMs)
                 }
 
-                override fun onDoubleTapSeek(targetMs: Long): Long {
+                override fun onDoubleTapSeek(targetMs: Long): Long =
+                    onDoubleTapSeek(targetMs, chaining = false).positionMs
+
+                override fun onDoubleTapSeek(targetMs: Long, chaining: Boolean): DoubleTapSeekResult {
                     val position = nearestKeyframeMs(targetMs) ?: targetMs
-                    if (latestState.isSeekable) engine?.seekTo(position)
-                    return position
+                    if (engine == null || !latestState.isSeekable) return DoubleTapSeekResult(position)
+                    val preview = engine is ExoPlayerEngine && chaining && !latestSnapEnabled
+                    val snapped = engine is ExoPlayerEngine && position != targetMs
+                    engine.seekTo(position, fast = preview || snapped)
+                    return DoubleTapSeekResult(position, needsExactCommit = preview)
+                }
+
+                override fun onDoubleTapChainEnd(targetMs: Long) {
+                    if (engine is ExoPlayerEngine && engine.state.value.uri == gestureUri) {
+                        engine.commitDoubleTapSeek(targetMs)
+                    }
                 }
 
                 override fun onVerticalGestureStart() {
@@ -1544,13 +1570,14 @@ private fun PlayerGestureScreen(
 
     DisposableEffect(gestureController, isLocked, inPipMode) {
         onDispose {
-            if (gestureController.state == GestureController.State.SEEKING) gestureController.onCancel()
+            gestureController.onCancel()
             if (isScrubbing) revertSeekPreview(seekBarStartMs) else seekScrubber.onCancel()
         }
     }
 
-    LaunchedEffect(gestureConfig) {
+    LaunchedEffect(engine, gestureConfig) {
         gestureController.updateConfig(gestureConfig)
+        (engine as? ExoPlayerEngine)?.setSkipPrefetchDeltaMs(gestureConfig.doubleTapSeekMs)
     }
 
     LaunchedEffect(isLocked) {

@@ -44,6 +44,8 @@ interface PlayerEngine {
     fun resumeAfterSeekPreview()
 
     fun seekTo(positionMs: Long, fast: Boolean = false)
+    fun nearestKeyframeMs(positionMs: Long): Long? = null
+    fun setAbRepeat(startMs: Long?, endMs: Long?) = Unit
     fun seekBy(deltaMs: Long)
     fun stepNextFrameApprox()
 
