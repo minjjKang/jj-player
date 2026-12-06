@@ -2,7 +2,7 @@
 
 > 최종 갱신: 2026-12-06 · 기준 커밋: `df4d636` · 기준 엔진: Media3 ExoPlayer `1.11.1` + Native `libass` / libVLC `3.7.8` 폴백
 >
-> 이 문서는 JJ Player 성능 최적화 과정에서 정립한 실기기 벤치마크 방법론, 점수 산식, 기준선(Baseline / 경쟁 앱), 그리고 향후 릴리스·리팩토링 시 지속적으로 적용할 KPI(Key Performance Indicator) 회귀 게이트를 정의합니다.
+> 이 문서는 JJ Player 성능 최적화 과정에서 정립한 실기기 벤치마크 방법론, 점수 산식, 기준선(Baseline / 경쟁 앱), 자동화 실행 스크립트([scripts/bench_scrub.py](../scripts/bench_scrub.py)), 그리고 향후 릴리스·리팩토링 시 지속적으로 적용할 KPI(Key Performance Indicator) 회귀 게이트를 정의합니다.
 >
 > 관련 선행 성능 기록: [poc-results.md](poc-results.md) · [av1-hillclimb.md](av1-hillclimb.md) · [seek-latency.md](seek-latency.md) · [exoplayer-performance.md](exoplayer-performance.md)
 
@@ -178,26 +178,45 @@
 ```
 - `:app:testDebugUnitTest`, `:app:assembleDebug`, `:app:lintDebug` 모두 성공해야 합니다.
 
-### Step 2. 실기기 설치 및 라이브 스크러빙 벤치마크 (12케이스)
-```powershell
-$adb = ".\.tools\android-sdk\platform-tools\adb.exe"
-& $adb -s R54WC00CQ4Y install -r "app\build\outputs\apk\debug\app-debug.apk"
-python "<bench_scrub.py 경로>" --skip-build
-```
-- **주의**:
-  - `bench_scrub.py`는 ADB 디바이스 락 파일(`%TEMP%\jj_scrub_adb_bench.lock`)을 사용하므로 기기당 1회씩 순차 실행합니다.
-  - 화면이 켜져 있고 잠금 해제된 가로 모드 상태에서 실행합니다.
-  - 신규 설치 직후 1회 예열 후 측정하여 ART 클래스 검증 지연이 첫 케이스를 왜곡하지 않도록 합니다.
-  - 결과 `SCRUB_SCORE`가 **`60.0` 초과**하거나 `LIVE_SCORE > 58.0`, 또는 어느 한 케이스라도 `distinct < 10` / `ok == False`이면 회귀로 판정합니다.
+### Step 2. 실기기 설치 및 KPI 통합 벤치마크 (`scripts/bench_scrub.py`)
 
-### Step 3. 연속 더블탭 정확도 및 오류 로그 검증
-1. `jj-4k-150s.mp4`(6초 GOP)를 실행하고 일시정지한 뒤, 현재 시각을 확인합니다.
-2. 우측 영역 연속 4탭(`+3 × skipDeltaMs`), 좌측 영역 2탭(`-1 × skipDeltaMs`)을 수행해 실제 재생 시각이 키프레임에 묶이지 않고 정확히 이동하는지 확인합니다.
-3. **자동화 주의사항**: `adb shell uiautomator dump`는 활성 `SurfaceView` 위에서 간헐적으로 무한 대기할 수 있으므로 스크립트에서 호출할 때 반드시 **6–8초 타임아웃**을 걸고, 실패 시 `adb shell pkill -f uiautomator`로 정리합니다.
-4. 테스트 종료 후 오류 로그 0건을 확인합니다:
-   ```powershell
-   & $adb -s R54WC00CQ4Y logcat -d -s JJExoPlayback:W ExoPlayerImplInternal:E AndroidRuntime:E MediaCodec:E
-   ```
+[scripts/bench_scrub.py](../scripts/bench_scrub.py)는 `.tools/` 또는 `PATH`의 `adb`와 연결 기기, 화면 해상도를 자동 감지해 12개 스크러빙 케이스와 선택적 더블탭 정확도·오류 로그 검증을 한 번에 수행합니다.
+
+```powershell
+# 1) 빌드 + 설치 + 12케이스 스크러빙 + 더블탭 정확도 + KPI 회귀 게이트 판정 (원스톱)
+python .\scripts\bench_scrub.py --verify-double-tap --check-kpi
+
+# 2) 이미 설치된 디버그 APK로 빠르게 회귀 검증만 실행
+python .\scripts\bench_scrub.py --skip-build --verify-double-tap --check-kpi
+
+# 3) 특정 케이스만 부분 실행하거나 JSON 리포트 저장
+python .\scripts\bench_scrub.py --skip-build --case 4K-H264 --json --output build\kpi-report.json
+```
+
+#### 주요 CLI 옵션 (`scripts/bench_scrub.py`)
+
+| 옵션 | 설명 |
+| --- | --- |
+| `--serial <id>` | 대상 ADB 기기 시리얼 지정 (미지정 시 `JJ_BENCH_SERIAL` 환경변수 또는 단일 연결 기기 자동 선택) |
+| `--skip-build` | Gradle 빌드 및 APK 설치를 건너뛰고 기기에 설치된 디버그 APK를 바로 측정 |
+| `--mode {all,gesture,seekbar}` | 제스처 스와이프 / 재생바 드래그 / 전체 중 선택 |
+| `--case <substring>` | 케이스 이름 부분 일치 필터 (예: `4K-H264`, `bwd`) |
+| `--verify-double-tap` | 4K 6초 GOP 일시정지 연속 더블탭(`+3×` / `-1×`) 정확도 및 `logcat` 오류 0건 추가 검증 |
+| `--check-kpi` | `SCRUB_SCORE > 60.0`, `LIVE_SCORE > 58.0`, 케이스별 `distinct < 10`, 더블탭/오류 실패 시 종료 코드 `2` 반환 |
+| `--json` / `--output <path>` | 구조화된 JSON 결과 표준출력 또는 파일 저장 |
+| `--timeout <sec>` | 개별 ADB 명령 타임아웃(기본 `20초`, `uiautomator dump`는 내부 7초 가드 + 자동 `pkill` 정리 적용) |
+
+- **주의**:
+  - `scripts/bench_scrub.py`는 ADB 디바이스 락 파일(`%TEMP%\jj_scrub_adb_bench.lock`)을 사용하므로 기기당 1회씩 순차 실행합니다.
+  - 화면이 켜져 있고 잠금 해제된 가로 모드 상태에서 실행합니다.
+  - `--skip-build` 없이 실행하면 신규 설치 직후 1회 예열을 자동 수행해 ART 클래스 검증 지연이 첫 케이스를 왜곡하지 않도록 합니다.
+
+### Step 3. 수동 오류 로그 점검 (선택)
+- `--verify-double-tap`에 오류 로그 검사가 포함되어 있으며, 수동으로 전체 로그를 확인할 때는 아래 명령을 사용합니다:
+  ```powershell
+  & .\.tools\android-sdk\platform-tools\adb.exe -s R54WC00CQ4Y logcat -d -s JJExoPlayback:W ExoPlayerImplInternal:E AndroidRuntime:E MediaCodec:E
+  ```
+- **자동화 참고**: `adb shell uiautomator dump`는 활성 `SurfaceView` 위에서 간헐적으로 무한 대기할 수 있으므로, `scripts/bench_scrub.py` 내부에서는 7초 타임아웃과 `pkill -f uiautomator` 정리를 기본 적용합니다.
 
 ### Step 4. KPI 이력 기록
 - 유의미한 성능 변화(`SCRUB_SCORE ±5%` 이상 또는 신규 시나리오 추가)가 있으면 본 문서 **§1 요약 대시보드**와 **§3.5 추이 표**에 커밋 해시와 실측치를 누적 기록합니다.
