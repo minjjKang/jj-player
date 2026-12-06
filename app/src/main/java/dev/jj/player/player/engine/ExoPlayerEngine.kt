@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -23,6 +24,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -168,6 +170,9 @@ internal class ExoPlayerEngine(
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(), false)
                 .experimentalSetDynamicSchedulingEnabled(true)
+                .setScrubbingModeParameters(ScrubbingModeParameters.Builder()
+                    .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT, C.TRACK_TYPE_METADATA))
+                    .build())
                 .setLoadControl(loadControl)
                 .build()
             return BuiltPlayer(player, meter, renderers)
@@ -334,11 +339,17 @@ internal class ExoPlayerEngine(
         pause = player::pause,
         play = player::play,
         setScrubbing = { enabled ->
+            if (!enabled) handler.removeCallbacks(settleScrub)
+            if (Build.VERSION.SDK_INT >= 35) {
+                output?.frame?.requestedFrameRate = if (enabled) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+                    else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+            }
             cache?.scrubbing = enabled
             player.setScrubbingModeEnabled(enabled)
         },
         seek = ::seekTo
     )
+    private val settleScrub: Runnable = Runnable { scrubPlayback.settle() }
     private var volumePercent = 100
     @Volatile private var benchScrubbing = false
     @Volatile private var benchAwaitingResume = false
@@ -792,7 +803,8 @@ internal class ExoPlayerEngine(
     }
     override fun seekTo(positionMs: Long, fast: Boolean) {
         cache?.let { pages -> keyframes.seekOffset(positionMs, fast)?.let(pages::warmSeek) }
-        player.setSeekParameters(if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
+        val parameters = if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
+        if (player.seekParameters != parameters) player.setSeekParameters(parameters)
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
     fun beginScrub() {
@@ -806,25 +818,34 @@ internal class ExoPlayerEngine(
 
     fun scrubTo(target: Long, snap: Boolean): Long {
         if (!scrubPlayback.isActive) return target
-        val sync = if (snap) keyframes.nearestMs(target) else null
-        val position = sync ?: target
+        val sync = nearestVideoSync(target)
+        val position = if (snap) sync ?: target else target
         if (BuildConfig.DEBUG) {
             Log.d("JJScrubBench", "input target=$position t=${SystemClock.elapsedRealtime()}")
         }
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
-        scrubPlayback.preview(position, fast = sync != null)
+        val video = state.value.videoMeta
+        val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
+        scrubPlayback.move(target, sync, snap, lowResolution)
+        handler.removeCallbacks(settleScrub)
+        if (!snap) handler.postDelayed(settleScrub, 140)
         return position
     }
 
     fun endScrub(target: Long, snap: Boolean = false) {
         if (!scrubPlayback.isActive) return
-        val position = if (snap) keyframes.nearestMs(target) ?: target else target
+        val position = if (snap) nearestVideoSync(target) ?: target else target
         if (BuildConfig.DEBUG) {
             benchScrubbing = false
             benchAwaitingResume = scrubPlayback.willResume
             Log.d("JJScrubBench", "end target=$position t=${SystemClock.elapsedRealtime()}")
         }
-        scrubPlayback.end(finalPositionMs = position)
+        scrubPlayback.commit(position)
+    }
+
+    private fun nearestVideoSync(targetMs: Long): Long? {
+        val track = state.value.videoTracks.firstOrNull { it.isSelected } ?: return null
+        return keyframes.nearestMs(targetMs, track.id)
     }
 
     override fun seekBy(deltaMs: Long) = seekTo(currentPositionMs() + deltaMs)
