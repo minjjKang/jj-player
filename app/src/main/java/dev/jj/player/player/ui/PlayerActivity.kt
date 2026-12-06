@@ -43,7 +43,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1604,9 +1603,9 @@ private fun PlayerGestureScreen(
         }
     }
 
-    fun dismissSpeedPicker() {
+    fun dismissSpeedPicker(restoreControls: Boolean = true) {
         showSpeedPicker = false
-        overlayVisible = true
+        overlayVisible = restoreControls
         overlayInteractionTick++
     }
 
@@ -1672,6 +1671,10 @@ private fun PlayerGestureScreen(
                     if (inPipMode) return@pointerInput
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        if (showSpeedPicker) {
+                            // Dismiss on the video target so this press still starts a playback gesture.
+                            dismissSpeedPicker(restoreControls = false)
+                        }
                         singleTapJob?.cancel()
                         doubleTapChainJob?.cancel()
                         longPressJob?.cancel()
@@ -1772,13 +1775,6 @@ private fun PlayerGestureScreen(
                         .fillMaxWidth()
                         .height(136.dp)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))))
-                )
-            }
-            if (showSpeedPicker && !inPipMode) {
-                Box(
-                    Modifier.fillMaxSize().pointerInput(Unit) {
-                        detectTapGestures { dismissSpeedPicker() }
-                    }
                 )
             }
             BoxWithConstraints(
@@ -1977,7 +1973,7 @@ private fun PlayerGestureScreen(
                     PlaybackSpeedPicker(
                         playbackRate = state.playbackRate,
                         onSelect = onSetRate,
-                        onDismiss = ::dismissSpeedPicker,
+                        onDismiss = { dismissSpeedPicker() },
                         modifier = Modifier.align(Alignment.BottomEnd)
                             .padding(end = actionInset, bottom = overlayVerticalInset)
                     )
