@@ -91,10 +91,13 @@ internal val playerOverlayTextShadow = Shadow(
     blurRadius = 6f
 )
 
+internal val playerOverlayBorder = Color.White.copy(alpha = 0.14f)
+internal val playerOverlaySelection = Color.White.copy(alpha = 0.22f)
+
 // Draw-only chrome lets gestures in the gaps between controls reach the video.
 internal fun Modifier.playerOverlayPill(fillAlpha: Float = 0.42f, shape: Shape = CircleShape): Modifier =
     background(Color.Black.copy(alpha = fillAlpha), shape)
-        .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
+        .border(0.75.dp, playerOverlayBorder, shape)
 
 @Composable
 fun JJCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
