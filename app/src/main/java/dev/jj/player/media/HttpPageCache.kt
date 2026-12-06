@@ -14,14 +14,15 @@ internal class HttpPageCache(
     private val url: URL,
     private val userAgent: String?,
     private val referer: String? = null,
-    private val progressiveReadAhead: Boolean = false
+    private val progressiveReadAhead: Boolean = false,
+    private val windowPages: Int = if (progressiveReadAhead) 256 else 384
 ) : Closeable {
     private val anchorPages = if (progressiveReadAhead) 4 else 2
     private val randomReadPages = if (progressiveReadAhead) 4 else 1
     private val sequentialReadPages = if (progressiveReadAhead) 8 else 4
     private val anchorCapacity = 64 * anchorPages
     private val pages = object : LinkedHashMap<Long, ByteArray>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 512 - anchorCapacity
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > windowPages
     }
     // Split the same 64 MiB limit between the playback window and seek entry points.
     private val anchors = object : LinkedHashMap<Long, ByteArray>(128, 0.75f, true) {

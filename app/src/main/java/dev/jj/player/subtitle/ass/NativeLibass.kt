@@ -8,8 +8,6 @@ import androidx.annotation.Keep
 internal object NativeLibass {
     val available by lazy {
         try {
-            System.loadLibrary("c++_shared")
-            System.loadLibrary("vlc")
             System.loadLibrary("jj_libass")
             true
         } catch (error: UnsatisfiedLinkError) {

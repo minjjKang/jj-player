@@ -82,6 +82,11 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
             assView?.fontsChanged()
         }
 
+        fun requestAssFrame() {
+            assView?.invalidate()
+            nativeView?.requestFrame()
+        }
+
         fun invalidateAssPosition() {
             assView?.invalidate()
             nativeView?.resetFrame()

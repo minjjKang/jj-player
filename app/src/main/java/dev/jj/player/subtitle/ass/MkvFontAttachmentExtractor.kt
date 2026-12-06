@@ -25,7 +25,7 @@ internal object MkvFontAttachmentExtractor {
         fun read(position: Long, target: ByteArray, offset: Int, count: Int): Int
     }
 
-    fun extract(context: Context, uri: Uri, cache: HttpPageCache?, agent: String?, referer: String?,
+    fun extract(context: Context, uri: Uri, agent: String?, referer: String?,
                 font: (String, ByteArray) -> Unit) {
         fun channel(input: FileChannel) = extract(input.size(), Reader { position, target, offset, count ->
             input.read(ByteBuffer.wrap(target, offset, count), position)
@@ -35,13 +35,13 @@ internal object MkvFontAttachmentExtractor {
             extract(input.length, input::read, font)
         }
         when {
-            cache != null -> pages(cache)
             uri.scheme == "file" -> RandomAccessFile(uri.path ?: return, "r").use { channel(it.channel) }
             uri.scheme == "content" -> context.contentResolver.openFileDescriptor(uri, "r")?.let {
                 ParcelFileDescriptor.AutoCloseInputStream(it).use { stream -> channel(stream.channel) }
             }
             uri.scheme in setOf("http", "https") ->
-                HttpPageCache(URL(uri.toString()), agent, referer).use(::pages)
+                // Independent range requests keep attachment seeks out of the playback queue and LRU.
+                HttpPageCache(URL(uri.toString()), agent, referer, windowPages = 8).use(::pages)
         }
     }
 

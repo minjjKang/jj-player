@@ -62,6 +62,11 @@ internal class AssSubtitleView(context: Context) : View(context) {
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        layouts.clear()
+    }
+
     @SuppressLint("WrongConstant")
     private fun layout(dialogue: AssDialogue): DialogueLayout {
         val text = SpannableStringBuilder()
@@ -79,7 +84,8 @@ internal class AssSubtitleView(context: Context) : View(context) {
         }
         val script = dialogue.script
         val available = if (script.wrapStyle == 2) 1_000_000 else
-            ceil(script.width - dialogue.margins.left - dialogue.margins.right).toInt().coerceAtLeast(1)
+            ceil((script.width - dialogue.margins.left - dialogue.margins.right) *
+                (width / script.width) / (height / script.height)).toInt().coerceAtLeast(1)
         val lineLayout = StaticLayout.Builder.obtain(text, 0, text.length, TextPaint(Paint.ANTI_ALIAS_FLAG), available)
             .setIncludePad(false)
             .setBreakStrategy(
@@ -125,19 +131,24 @@ internal class AssSubtitleView(context: Context) : View(context) {
                     val measured = paint.getRunAdvance(text, from, to, left, right, rtl, to)
                     pieces += Piece(range, from, to, left, right, rtl, advance, measured)
                     advance += measured
-                    ascent = max(ascent, -paint.ascent())
-                    descent = max(descent, paint.descent())
+                    val scale = lineMetricScale()
+                    ascent = max(ascent, -paint.ascent() * scale)
+                    descent = max(descent, paint.descent() * scale)
                 }
             }
         }
         if (pieces.isEmpty()) {
             val range = runs.firstOrNull { start < it.end } ?: runs.last()
             range.configure(paint)
-            ascent = -paint.ascent()
-            descent = paint.descent()
+            val scale = lineMetricScale()
+            ascent = -paint.ascent() * scale
+            descent = paint.descent() * scale
         }
         return Line(pieces, advance, ascent, descent)
     }
+
+    // Keep the font's baseline proportion while capping padded CJK line metrics at one em.
+    private fun lineMetricScale() = (paint.textSize / (paint.descent() - paint.ascent())).coerceAtMost(1f)
 
     private fun drawDialogue(canvas: Canvas, dialogue: AssDialogue, layout: DialogueLayout, timeUs: Long) {
         val script = dialogue.script
@@ -170,17 +181,16 @@ internal class AssSubtitleView(context: Context) : View(context) {
             occupied[dialogue.alignment - 1] = stacked + layout.height + 1
         }
         val save = canvas.save()
-        canvas.scale(sx, sy)
-        canvas.translate(x, y)
-        val borderScaleX = if (script.scaledBorderAndShadow) 1f else 1f / sx
-        val borderScaleY = if (script.scaledBorderAndShadow) 1f else 1f / sy
+        canvas.translate(x * sx, y * sy)
+        canvas.scale(sy, sy)
+        val borderScale = if (script.scaledBorderAndShadow) 1f else 1f / sy
         val firstStyle = dialogue.runs.first().style
         if (firstStyle.borderStyle == 4 && firstStyle.shadowColor ushr 24 != 0) {
             val width = layout.lines.maxOf(Line::width)
             val left = -anchorColumn * width / 2
             val top = -(2 - anchorRow) * layout.height / 2
-            val padX = (firstStyle.outlineX + firstStyle.shadowX.coerceAtLeast(0f)) * borderScaleX
-            val padY = (firstStyle.outlineY + firstStyle.shadowY.coerceAtLeast(0f)) * borderScaleY
+            val padX = (firstStyle.outlineX + firstStyle.shadowX.coerceAtLeast(0f)) * borderScale
+            val padY = (firstStyle.outlineY + firstStyle.shadowY.coerceAtLeast(0f)) * borderScale
             val box = canvas.save()
             canvas.rotate(-firstStyle.angle)
             boxPaint.color = firstStyle.shadowColor
@@ -192,7 +202,7 @@ internal class AssSubtitleView(context: Context) : View(context) {
             for (line in layout.lines) {
                 val left = -anchorColumn * line.width / 2
                 for (piece in line.pieces) {
-                    drawPiece(canvas, layout.text, piece, pass, left + piece.x, top, line, borderScaleX, borderScaleY)
+                    drawPiece(canvas, layout.text, piece, pass, left + piece.x, top, line, borderScale)
                 }
                 top += line.height
             }
@@ -208,8 +218,7 @@ internal class AssSubtitleView(context: Context) : View(context) {
         x: Float,
         top: Float,
         line: Line,
-        borderScaleX: Float,
-        borderScaleY: Float
+        borderScale: Float
     ) {
         val style = piece.range.style
         if (style.scaleX == 0f || style.scaleY == 0f) return
@@ -224,9 +233,9 @@ internal class AssSubtitleView(context: Context) : View(context) {
         val save = canvas.save()
         canvas.rotate(-style.angle)
         canvas.translate(x, top)
-        if (shadow) canvas.translate(style.shadowX * borderScaleX, style.shadowY * borderScaleY)
-        val outlineX = style.outlineX * borderScaleX
-        val outlineY = style.outlineY * borderScaleY
+        if (shadow) canvas.translate(style.shadowX * borderScale, style.shadowY * borderScale)
+        val outlineX = style.outlineX * borderScale
+        val outlineY = style.outlineY * borderScale
         if (!fill && style.borderStyle == 3) {
             boxPaint.color = color
             canvas.drawRect(-outlineX, -outlineY, piece.width + outlineX, line.height + outlineY, boxPaint)
@@ -235,12 +244,7 @@ internal class AssSubtitleView(context: Context) : View(context) {
             paint.color = color
             paint.style = Paint.Style.FILL
             if (!fill && (outlineX > 0 || outlineY > 0)) {
-                // Stretch the stroke independently of the glyph. A subpixel minimum on the
-                // narrow axis keeps highly asymmetric borders numerically stable.
-                val ratio = (outlineX.coerceAtLeast(0.05f) / outlineY.coerceAtLeast(0.05f)).coerceIn(0.01f, 100f)
-                canvas.scale(ratio, 1f)
-                paint.textScaleX /= ratio
-                paint.strokeWidth = outlineY.coerceAtLeast(0.05f) * 2
+                paint.strokeWidth = max(outlineX, outlineY) * 2
                 paint.strokeJoin = Paint.Join.ROUND
                 paint.style = if (shadow) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
             }
@@ -262,7 +266,7 @@ internal class AssSubtitleView(context: Context) : View(context) {
     ) {
         fun configure(paint: TextPaint) {
             paint.typeface = font.typeface
-            paint.isFakeBoldText = font.fakeBold
+            paint.isFakeBoldText = font.fakeBold || (style.weight >= 600 && !font.typeface.isBold)
             paint.textSkewX = font.skew
             paint.isUnderlineText = style.underline
             paint.isStrikeThruText = style.strikeout

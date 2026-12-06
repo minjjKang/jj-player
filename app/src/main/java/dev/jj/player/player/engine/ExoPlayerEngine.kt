@@ -319,6 +319,7 @@ internal class ExoPlayerEngine(
     private data class Sidecars(val uris: List<Uri>, val selectFirst: Boolean, val source: Uri)
     private data class ExternalSubtitle(val playbackUri: Uri, val sourceUri: Uri?, val label: String, val mimeType: String)
     private var discoveredSidecars: Sidecars? = null
+    private var networkFontUris: List<Uri>? = null
     private var externalSubtitles: List<ExternalSubtitle> = emptyList()
     private var pendingSelectExternalSubtitle = false
     private var activeSubtitleDataSource: DataSource.Factory? = null
@@ -405,7 +406,7 @@ internal class ExoPlayerEngine(
                 if (!state.value.subtitlesExplicitlyDisabled) output?.showCues(cueGroup.cues)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                output?.invalidateAssPosition()
+                output?.requestAssFrame()
             }
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
@@ -500,6 +501,7 @@ internal class ExoPlayerEngine(
         externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?, subtitleSourceUris: List<Uri>
     ) {
         if (state.value.uri != null) stop()
+        networkFontUris = null
         assFonts = AssFontResolver(config.subtitleFontDirectory?.let { File(it, "font.ttf") }, uri) {
             output?.invalidateAssFonts()
         }
@@ -568,7 +570,7 @@ internal class ExoPlayerEngine(
             closeNativeAss()
             val worker = LibassRenderWorker(context.applicationContext, uri,
                 externalSubtitles.flatMap { listOfNotNull(it.playbackUri, it.sourceUri) },
-                config.subtitleFontDirectory?.let(::File), currentPages, agent, httpReferer) {
+                config.subtitleFontDirectory?.let(::File), networkFontUris, agent, httpReferer) {
                 output?.nativeTrack(nativeAss, selectedAssKey)
             }
             nativeAss = worker
@@ -932,8 +934,9 @@ internal class ExoPlayerEngine(
     }
     fun openDiscoveredSubtitles(
         uris: List<Uri>, selectFirst: Boolean, source: Uri,
-        labels: List<String> = emptyList(), sources: List<Uri> = emptyList()
+        labels: List<String> = emptyList(), sources: List<Uri> = emptyList(), fonts: List<Uri>? = null
     ) {
+        networkFontUris = fonts
         val parsed = parseExternalSubtitles(uris, labels, source, sources)
         if (parsed == null) {
             discoveredSidecars = Sidecars(uris, selectFirst, source)

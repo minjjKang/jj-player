@@ -26,7 +26,7 @@ import dev.jj.player.data.ResumeMode
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.VideoOutputMode
-import dev.jj.player.player.engine.VlcOptionsBuilder
+import dev.jj.player.media.trackLanguages
 import dev.jj.player.player.gesture.SwipeSeekRatio
 import dev.jj.player.ui.theme.JJAlertDialog
 import dev.jj.player.ui.theme.JJChoiceRow
@@ -466,14 +466,14 @@ private fun TextInputDialog(
 @Composable
 private fun settingsLanguageOptions(): List<Pair<String, String>> = buildList {
     add("" to stringResource(R.string.media_default))
-    for (tag in VlcOptionsBuilder.trackLanguages) {
+    for (tag in trackLanguages) {
         add(tag to Locale.forLanguageTag(tag).displayLanguage)
     }
 }
 
 @Composable
 internal fun settingsLanguageLabel(tag: String): String =
-    if (tag in VlcOptionsBuilder.trackLanguages) {
+    if (tag in trackLanguages) {
         Locale.forLanguageTag(tag).displayLanguage
     } else {
         stringResource(R.string.media_default)

@@ -1,5 +1,7 @@
 package dev.jj.player.player.engine
 
+import dev.jj.player.media.trackLanguages
+
 enum class VideoOutputMode(val label: String) {
     AUTO("자동"),
     OPENGL("OpenGL ES2"),
@@ -37,8 +39,6 @@ data class VlcEngineConfig(
 )
 
 object VlcOptionsBuilder {
-    val trackLanguages = listOf("ko", "en", "ja", "zh", "fr", "de", "es")
-
     fun build(config: VlcEngineConfig = VlcEngineConfig()): ArrayList<String> {
         val options = arrayListOf<String>()
         if (config.audioLanguage in trackLanguages) options.add("--audio-language=${config.audioLanguage},any")

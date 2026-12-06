@@ -162,6 +162,7 @@ import dev.jj.player.player.gesture.SeekBarPrecisionController
 import dev.jj.player.player.gesture.SeekScrubber
 import dev.jj.player.player.gesture.VolumeController
 import dev.jj.player.player.service.PlaybackService
+import dev.jj.player.subtitle.NetworkSubtitleResolver
 import dev.jj.player.subtitle.PreparedSubtitle
 import dev.jj.player.subtitle.SubtitlePreprocessor
 import dev.jj.player.subtitle.SubtitleResolver
@@ -489,16 +490,13 @@ class PlayerActivity : ComponentActivity() {
                     },
                     onOpenExternalSubtitle = { subUri ->
                         val currentEngine = engine ?: return@PlayerGestureScreen
+                        val request = currentRequest ?: return@PlayerGestureScreen
+                        val settings = currentSettings
                         lifecycleScope.launch {
                             val prepared = withContext(Dispatchers.IO) {
-                                SubtitlePreprocessor.prepare(
-                                    context = this@PlayerActivity,
-                                    sourceUri = subUri,
-                                    preferredSmiClass = currentSettings.preferredSmiClass,
-                                    fallbackCharset = currentSettings.fallbackEncoding,
-                                    appearance = currentSettings
-                                )
+                                prepareSubtitle(subUri, request, settings)
                             } ?: return@launch
+                            if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
                             uiPreparedSubtitles = listOf(prepared)
                             currentEngine.addExternalSubtitle(
                                 uri = prepared.playbackUri,
@@ -511,18 +509,15 @@ class PlayerActivity : ComponentActivity() {
                     },
                     onSelectSmiClass = { className ->
                         val currentEngine = engine ?: return@PlayerGestureScreen
+                        val request = currentRequest ?: return@PlayerGestureScreen
+                        val settings = currentSettings
                         val targetSource = uiPreparedSubtitles.firstOrNull { it.smiClasses.isNotEmpty() }?.sourceUri
                             ?: return@PlayerGestureScreen
                         lifecycleScope.launch {
                             val prepared = withContext(Dispatchers.IO) {
-                                SubtitlePreprocessor.prepare(
-                                    context = this@PlayerActivity,
-                                    sourceUri = targetSource,
-                                    preferredSmiClass = className,
-                                    fallbackCharset = currentSettings.fallbackEncoding,
-                                    appearance = currentSettings
-                                )
+                                prepareSubtitle(targetSource, request, settings, className)
                             } ?: return@launch
+                            if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
                             uiPreparedSubtitles = listOf(prepared)
                             currentEngine.addExternalSubtitle(
                                 uri = prepared.playbackUri,
@@ -702,6 +697,14 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun prepareSubtitle(
+        uri: Uri, request: PlayRequest, settings: AppSettings, smiClass: String? = settings.preferredSmiClass
+    ) = SubtitlePreprocessor.prepare(
+        context = this, sourceUri = uri, preferredSmiClass = smiClass, fallbackCharset = settings.fallbackEncoding,
+        appearance = settings, httpUserAgent = request.httpUserAgent ?: settings.userAgent.ifBlank { null },
+        httpReferer = request.httpReferer
+    )
+
     private fun openWithSavedState(
         request: PlayRequest,
         saved: MediaStateEntity?,
@@ -728,27 +731,26 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
+        var networkFonts: List<Uri>? = null
+        val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
         suspend fun prepareSubtitles() = withContext(Dispatchers.IO) {
             val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
             saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
                 runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
             }
             if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
-                UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)?.let { localFile ->
+                val localFile = UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
+                if (localFile != null) {
                     SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
                         .take(3)
                         .forEach { rawCandidates.add(Uri.fromFile(it)) }
+                } else if (request.uri.scheme in setOf("http", "https")) {
+                    val result = NetworkSubtitleResolver.findMatchingSubtitles(request.uri, settings.subtitleLanguage, agent, request.httpReferer)
+                    rawCandidates.addAll(result.subtitles)
+                    networkFonts = result.fonts
                 }
             }
-            rawCandidates.mapNotNull { candidate ->
-                SubtitlePreprocessor.prepare(
-                    context = this@PlayerActivity,
-                    sourceUri = candidate,
-                    preferredSmiClass = settings.preferredSmiClass,
-                    fallbackCharset = settings.fallbackEncoding,
-                    appearance = settings
-                )
-            }
+            rawCandidates.mapNotNull { prepareSubtitle(it, request, settings) }
         }
 
         lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
@@ -766,7 +768,6 @@ class PlayerActivity : ComponentActivity() {
             if (currentRequest !== request || isFinishing) return@launch
             val useExo = exoEligible && ExoSubtitleSupport.canHandleAll(prepared.map { it.playbackUri })
             val primedCache = if (useExo) {
-                val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
                 ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
             } else null
             if (useExo && engineFlow.value == null && ExoPlayerEngine.constructionPending) {
@@ -879,13 +880,7 @@ class PlayerActivity : ComponentActivity() {
                     val savedSubUri = runCatching { Uri.parse(late.externalSubUri) }.getOrNull()
                     val preparedLate = savedSubUri?.let { subUri ->
                         withContext(Dispatchers.IO) {
-                            SubtitlePreprocessor.prepare(
-                                context = this@PlayerActivity,
-                                sourceUri = subUri,
-                                preferredSmiClass = settings.preferredSmiClass,
-                                fallbackCharset = settings.fallbackEncoding,
-                                appearance = settings
-                            )
+                            prepareSubtitle(subUri, request, settings)
                         }
                     }
                     if (currentRequest !== request || isFinishing) return@launch
@@ -917,7 +912,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
             }
-            if (deferSubtitles && !loadedLateSubtitle && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content")) {
+            if (deferSubtitles && !loadedLateSubtitle && settings.autoLoadSubtitles && request.uri.scheme in setOf("file", "content", "http", "https")) {
                 val discovered = prepareSubtitles()
                 if (currentRequest !== request || isFinishing) return@launch
                 if (discovered.isNotEmpty()) {
@@ -933,7 +928,8 @@ class PlayerActivity : ComponentActivity() {
                             selectFirst = select,
                             source = discovered.first().sourceUri,
                             labels = discovered.map { it.displayName },
-                            sources = discovered.map { it.sourceUri }
+                            sources = discovered.map { it.sourceUri },
+                            fonts = networkFonts
                         )
                     } else {
                         discovered.forEachIndexed { index, subtitle ->

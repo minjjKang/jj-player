@@ -89,20 +89,24 @@ object IntentParser {
         val result = mutableListOf<Uri>()
         result.addAll(extractUriList(intent, "subs"))
 
-        val vlcSub = getParcelableExtraCompat<Uri>(intent, "subtitles_location")
-            ?: intent.getStringExtra("subtitles_location")
-                ?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-
-        if (vlcSub != null && vlcSub !in result) {
-            result.add(vlcSub)
-        }
-        return result
+        result.addAll(extractUriList(intent, "subtitles_location"))
+        return result.distinct()
     }
 
+    @Suppress("DEPRECATION")
     private fun extractUriList(intent: Intent, name: String): List<Uri> {
-        val array = getParcelableArrayCompat(intent, name) ?: return emptyList()
-        return array.mapNotNull { it as? Uri }
+        val values = when (val value = intent.extras?.get(name)) {
+            is Array<*> -> value.asList()
+            is List<*> -> value
+            else -> listOf(value)
+        }
+        return values.mapNotNull {
+            when (it) {
+                is Uri -> it
+                is String -> it.takeIf(String::isNotBlank)?.let(Uri::parse)
+                else -> null
+            }
+        }
     }
 
     private fun extractHttpHeaders(intent: Intent): Pair<String?, String?> {
@@ -133,12 +137,4 @@ object IntentParser {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun getParcelableArrayCompat(intent: Intent, name: String): Array<Parcelable>? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayExtra(name, Parcelable::class.java)
-        } else {
-            intent.getParcelableArrayExtra(name)
-        }
-    }
 }

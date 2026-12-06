@@ -108,6 +108,61 @@ class AssRenderingTest {
     }
 
     @Test
+    fun widescreenKeepsGlyphWidthOutlineAndLineSpacing() {
+        val script = """
+            [Script Info]
+            PlayResX: 384
+            PlayResY: 288
+            ScaledBorderAndShadow: no
+            [V4+ Styles]
+            Format: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,Bold,Outline,Shadow,Alignment
+            Style: Default,Arial,24,&H00FF0000,&H00000000,-1,2,0,5
+            [Events]
+            Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\xbord2\ybord1}H H H H H H H\NH H H H H H H
+        """.trimIndent()
+        val view = AssSubtitleView(RuntimeEnvironment.getApplication())
+        view.show(AssParser().parseScript(script))
+        fun intervals(indices: List<Int>): List<IntRange> {
+            val groups = mutableListOf<IntRange>()
+            for (i in indices) {
+                val previous = groups.lastOrNull()
+                if (previous != null && i == previous.last + 1) groups[groups.lastIndex] = previous.first..i
+                else groups.add(i..i)
+            }
+            return groups
+        }
+        fun render(width: Int): Int {
+            view.layout(0, 0, width, 288)
+            val bitmap = Bitmap.createBitmap(width, 288, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(width * 288)
+            try {
+                view.draw(Canvas(bitmap))
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, 288)
+            } finally {
+                bitmap.recycle()
+            }
+            fun filled(x: Int, y: Int): Boolean {
+                val pixel = pixels[y * width + x]
+                return Color.blue(pixel) > 192 && Color.alpha(pixel) > 160
+            }
+            val lines = intervals((0 until 288).filter { y -> (0 until width).any { x -> filled(x, y) } })
+            assertEquals(2, lines.size)
+            assertEquals("baseline spacing", 24f, (lines.last().first - lines.first().first).toFloat(), 1f)
+            val rows = lines.first()
+            val fills = intervals((0 until width).filter { x -> rows.any { y -> filled(x, y) } })
+            val outlined = intervals((0 until width).filter { x -> rows.any { y -> Color.alpha(pixels[y * width + x]) > 160 } })
+            assertEquals(7, fills.size)
+            assertEquals(fills.size, outlined.size)
+            fills.zip(outlined).forEach { (fill, stroke) ->
+                assertTrue("left border $fill / $stroke", fill.first - stroke.first in 1..3)
+                assertTrue("right border $fill / $stroke", stroke.last - fill.last in 1..3)
+            }
+            return fills.last().last - fills.first().first
+        }
+        assertEquals(render(384), render(512))
+    }
+
+    @Test
     fun smiConversionWritesAllSelectedAppearanceSettingsAndIndependentBoxOpacity() {
         val context = RuntimeEnvironment.getApplication()
         val fontKey = "b".repeat(64)

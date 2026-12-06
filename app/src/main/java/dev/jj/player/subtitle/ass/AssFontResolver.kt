@@ -113,19 +113,8 @@ internal class AssFontResolver(
         private const val maxFontBytes = 32 * 1024 * 1024
         private val fontExtensions = setOf("ttf", "otf", "ttc")
         private val genericFamilies = setOf("sans-serif", "serif", "monospace")
-        private val aliases = buildMap<String, List<String>> {
-            fun group(vararg names: String) {
-                val normalized = names.map(::normalize)
-                normalized.dropLast(1).forEach { put(it, listOf(it) + normalized.filter { name -> name != it }) }
-            }
-            group("맑은 고딕", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", "sans-serif")
-            group("나눔고딕", "NanumGothic", "Noto Sans CJK KR", "sans-serif")
-            group("나눔명조", "NanumMyeongjo", "Noto Serif CJK KR", "serif")
-            group("굴림", "Gulim", "돋움", "Dotum", "Noto Sans CJK KR", "sans-serif")
-            group("바탕", "Batang", "궁서", "Gungsuh", "Noto Serif CJK KR", "serif")
-            group("Arial", "Helvetica", "Verdana", "Trebuchet MS", "sans-serif")
-            group("Times New Roman", "Georgia", "Cambria", "serif")
-            group("Courier New", "Consolas", "Monaco", "monospace")
+        private val aliases = AssFontConfig.aliases.entries.associate { (family, fallbacks) ->
+            normalize(family) to (listOf(family) + fallbacks).map(::normalize)
         }
         private val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "ASS font lookup").apply { isDaemon = true }

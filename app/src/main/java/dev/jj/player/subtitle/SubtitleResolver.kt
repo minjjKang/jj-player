@@ -1,14 +1,16 @@
 package dev.jj.player.subtitle
 
+import dev.jj.player.media.trackLanguages
 import java.io.File
 
 object SubtitleResolver {
 
+    internal val defaultLanguages = listOf("ko", "kor", "kr", "en", "eng")
     val supportedExtensions = listOf("ass", "ssa", "smi", "sami", "srt", "vtt", "sub", "idx", "sup")
 
     fun findMatchingSubtitles(
         videoFile: File,
-        preferredLangs: List<String> = listOf("ko", "kor", "kr", "en", "eng"),
+        preferredLangs: List<String> = defaultLanguages,
         preferTagged: Boolean = false
     ): List<File> {
         val parent = videoFile.parentFile ?: return emptyList()
@@ -25,43 +27,25 @@ object SubtitleResolver {
                 ?.forEach { add(it) }
         }
 
-        val candidates = mutableListOf<Candidate>()
-        for (dir in searchDirs) {
-            val files = dir.listFiles() ?: continue
-            for (file in files) {
-                if (!file.isFile) continue
-                val ext = file.extension.lowercase()
-                if (ext !in supportedExtensions) continue
-
-                val langTag = extractMatchingLangTag(file.nameWithoutExtension, stem, dir != parent)
-                if (langTag != null) {
-                    candidates += Candidate(
-                        file = file,
-                        langRank = rankLanguage(langTag, preferredLangs, preferTagged),
-                        extRank = supportedExtensions.indexOf(ext)
-                    )
-                }
+        return searchDirs.flatMap { dir ->
+            dir.listFiles().orEmpty().filter(File::isFile).mapNotNull { file ->
+                rank(file.name, stem, preferredLangs, preferTagged, dir != parent)?.let { it to file }
             }
-        }
-
-        return candidates
-            .sortedWith(compareBy<Candidate> { it.langRank }.thenBy { it.extRank }.thenBy { it.file.name })
-            .map { it.file }
-            .distinctBy { it.canonicalPath }
+        }.sortedBy { it.first }.map { it.second }.distinctBy { it.canonicalPath }
     }
 
     fun findMatchingSubtitles(videoFile: File, language: String): List<File> {
-        if (language !in dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages) return findMatchingSubtitles(videoFile)
+        if (language !in trackLanguages) return findMatchingSubtitles(videoFile)
         return findMatchingSubtitles(videoFile, aliases(language), preferTagged = true)
     }
 
     fun matchesLanguage(displayName: String, language: String): Boolean {
-        if (language !in dev.jj.player.player.engine.VlcOptionsBuilder.trackLanguages) return false
+        if (language !in trackLanguages) return false
         val tags = displayName.substringBeforeLast('.').lowercase().split('.', '_', '-').drop(1)
         return tags.any { it in aliases(language) }
     }
 
-    private fun aliases(language: String): List<String> =
+    internal fun aliases(language: String): List<String> =
         listOf(language, java.util.Locale.forLanguageTag(language).isO3Language) + when (language) {
             "ko" -> listOf("kr")
             "de" -> listOf("ger")
@@ -94,9 +78,16 @@ object SubtitleResolver {
         return preferredLangs.size + 2
     }
 
-    private data class Candidate(
-        val file: File,
-        val langRank: Int,
-        val extRank: Int
-    )
+    internal data class Rank(val language: Int, val extension: Int, val name: String) : Comparable<Rank> {
+        override fun compareTo(other: Rank) = compareValuesBy(this, other, Rank::language, Rank::extension, Rank::name)
+    }
+
+    internal fun rank(
+        name: String, stem: String, languages: List<String>, preferTagged: Boolean, loose: Boolean = false
+    ): Rank? {
+        val ext = supportedExtensions.indexOf(name.substringAfterLast('.', "").lowercase())
+        if (ext < 0) return null
+        val tag = extractMatchingLangTag(name.substringBeforeLast('.'), stem, loose) ?: return null
+        return Rank(rankLanguage(tag, languages, preferTagged), ext, name)
+    }
 }

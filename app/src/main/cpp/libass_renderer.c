@@ -1,6 +1,7 @@
 #include <android/bitmap.h>
 #include <android/log.h>
-#include <dlfcn.h>
+#include <ass/ass.h>
+#include <stdarg.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -8,59 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Public libass ABI (libass/ass.h). Library, renderer and track are opaque.
-typedef struct ass_library ASS_Library;
-typedef struct ass_renderer ASS_Renderer;
-typedef struct ass_track ASS_Track;
-typedef struct ass_image {
-    int w, h, stride;
-    unsigned char *bitmap;
-    uint32_t color;
-    int dst_x, dst_y;
-    struct ass_image *next;
-    enum { IMAGE_TYPE_CHARACTER, IMAGE_TYPE_OUTLINE, IMAGE_TYPE_SHADOW } type;
-} ASS_Image;
-
-_Static_assert(sizeof(void *) == 8 && offsetof(ASS_Image, bitmap) == 16 &&
-               offsetof(ASS_Image, next) == 40 && offsetof(ASS_Image, type) == 48,
-               "Unexpected ASS_Image ABI");
-enum { PROVIDER_AUTODETECT = 1, SHAPING_COMPLEX = 1, HINTING_NONE = 0 };
-
-// Keep symbol lookup and the corresponding call signatures in one place.
-#define ASS_API(X) \
-    X(ASS_Library *, library_init, (void)) \
-    X(void, library_done, (ASS_Library *)) \
-    X(void, set_extract_fonts, (ASS_Library *, int)) \
-    X(void, set_fonts_dir, (ASS_Library *, const char *)) \
-    X(void, add_font, (ASS_Library *, const char *, const char *, int)) \
-    X(ASS_Renderer *, renderer_init, (ASS_Library *)) \
-    X(void, renderer_done, (ASS_Renderer *)) \
-    X(void, set_shaper, (ASS_Renderer *, int)) \
-    X(void, set_hinting, (ASS_Renderer *, int)) \
-    X(void, set_use_margins, (ASS_Renderer *, int)) \
-    X(void, set_margins, (ASS_Renderer *, int, int, int, int)) \
-    X(void, set_fonts, (ASS_Renderer *, const char *, const char *, int, const char *, int)) \
-    X(void, set_frame_size, (ASS_Renderer *, int, int)) \
-    X(void, set_storage_size, (ASS_Renderer *, int, int)) \
-    X(ASS_Track *, read_memory, (ASS_Library *, char *, size_t, const char *)) \
-    X(ASS_Track *, new_track, (ASS_Library *)) \
-    X(void, set_check_readorder, (ASS_Track *, int)) \
-    X(void, process_codec_private, (ASS_Track *, char *, int)) \
-    X(void, process_chunk, (ASS_Track *, char *, int, long long, long long)) \
-    X(void, flush_events, (ASS_Track *)) \
-    X(void, free_track, (ASS_Track *)) \
-    X(ASS_Image *, render_frame, (ASS_Renderer *, ASS_Track *, long long, int *))
-
 typedef struct OwnedTrack {
     ASS_Track *track;
     struct OwnedTrack *next;
 } OwnedTrack;
 
 typedef struct {
-#define DECLARE(result, name, args) result (*name) args;
-    ASS_API(DECLARE)
-#undef DECLARE
-    void *module;
     ASS_Library *library;
     ASS_Renderer *renderer;
     pthread_mutex_t mutex;
@@ -72,8 +26,16 @@ typedef struct {
 #define JNI_METHOD(name) Java_dev_jj_player_subtitle_ass_NativeLibass_##name
 #define OWNER jobject self __attribute__((unused))
 
+static void log_message(int level, const char *format, va_list args, void *data) {
+    (void)data;
+    if (level <= 4) {
+        __android_log_vprint(level <= 1 ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, "JJLibass", format, args);
+    }
+}
+
 static void configure_fonts(Session *s) {
-    s->set_fonts(s->renderer, s->font, s->family, PROVIDER_AUTODETECT, s->config, 1);
+    if (s->config) setenv("FONTCONFIG_FILE", s->config, 1);
+    ass_set_fonts(s->renderer, s->font, s->family, ASS_FONTPROVIDER_AUTODETECT, s->config, 1);
     s->last_frame = NULL;
 }
 
@@ -89,12 +51,11 @@ static void destroy(Session *s) {
     while (s->tracks) {
         OwnedTrack *node = s->tracks;
         s->tracks = node->next;
-        s->free_track(node->track);
+        ass_free_track(node->track);
         free(node);
     }
-    if (s->renderer) s->renderer_done(s->renderer);
-    if (s->library) s->library_done(s->library);
-    if (s->module) dlclose(s->module);
+    if (s->renderer) ass_renderer_done(s->renderer);
+    if (s->library) ass_library_done(s->library);
     free(s->config);
     free(s->font);
     free(s->family);
@@ -121,32 +82,23 @@ JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreate)(JNIEnv *env, OWNER, jstring con
         return 0;
     }
     pthread_mutex_lock(&s->mutex);
-    s->module = dlopen("libvlc.so", RTLD_NOW | RTLD_LOCAL);
-    if (!s->module) goto fail;
-#define LOOKUP(result, name, args) \
-    s->name = dlsym(s->module, "ass_" #name); \
-    if (!s->name) { \
-        __android_log_print(ANDROID_LOG_WARN, "JJLibass", "Missing ass_%s", #name); \
-        goto fail; \
-    }
-    ASS_API(LOOKUP)
-#undef LOOKUP
     if (!(s->config = copy_string(env, config))) goto fail;
     if (font && !(s->font = copy_string(env, font))) goto fail;
     if (family && !(s->family = copy_string(env, family))) goto fail;
-    if (!(s->library = s->library_init())) goto fail;
-    s->set_extract_fonts(s->library, 1);
+    if (!(s->library = ass_library_init())) goto fail;
+    ass_set_message_cb(s->library, log_message, NULL);
+    ass_set_extract_fonts(s->library, 1);
     if (dir) {
         char *path = copy_string(env, dir);
         if (!path) goto fail;
-        s->set_fonts_dir(s->library, path);
+        ass_set_fonts_dir(s->library, path);
         free(path);
     }
-    if (!(s->renderer = s->renderer_init(s->library))) goto fail;
-    s->set_shaper(s->renderer, SHAPING_COMPLEX);
-    s->set_hinting(s->renderer, HINTING_NONE);
-    s->set_use_margins(s->renderer, 1);
-    s->set_margins(s->renderer, 0, 0, 0, 0);
+    if (!(s->renderer = ass_renderer_init(s->library))) goto fail;
+    ass_set_shaper(s->renderer, ASS_SHAPING_COMPLEX);
+    ass_set_hinting(s->renderer, ASS_HINTING_NONE);
+    ass_set_use_margins(s->renderer, 1);
+    ass_set_margins(s->renderer, 0, 0, 0, 0);
     configure_fonts(s);
     pthread_mutex_unlock(&s->mutex);
     return (jlong)(intptr_t)s;
@@ -165,7 +117,7 @@ JNIEXPORT void JNICALL JNI_METHOD(nativeAddFont)(JNIEnv *env, OWNER, jlong handl
         if (label) {
             jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
             if (data) {
-                s->add_font(s->library, label, (const char *)data, size);
+                ass_add_font(s->library, label, (const char *)data, size);
                 (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
             }
             (*env)->ReleaseStringUTFChars(env, name, label);
@@ -191,13 +143,13 @@ static jlong load_track(JNIEnv *env, jlong handle, jbyteArray bytes, int streami
         jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
         if (data) {
             if (streaming) {
-                track = s->new_track(s->library);
+                track = ass_new_track(s->library);
                 if (track) {
-                    s->set_check_readorder(track, 1);
-                    s->process_codec_private(track, (char *)data, size);
+                    ass_set_check_readorder(track, 1);
+                    ass_process_codec_private(track, (char *)data, size);
                 }
             } else {
-                track = s->read_memory(s->library, (char *)data, (size_t)size, NULL);
+                track = ass_read_memory(s->library, (char *)data, (size_t)size, NULL);
             }
             (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
         }
@@ -208,7 +160,7 @@ static jlong load_track(JNIEnv *env, jlong handle, jbyteArray bytes, int streami
             *node = (OwnedTrack){track, s->tracks};
             s->tracks = node;
         } else {
-            s->free_track(track);
+            ass_free_track(track);
             track = NULL;
         }
     }
@@ -239,7 +191,7 @@ JNIEXPORT void JNICALL JNI_METHOD(nativeProcessChunk)(JNIEnv *env, OWNER, jlong 
         int size = (*env)->GetArrayLength(env, bytes);
         jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
         if (data) {
-            s->process_chunk(node->track, (char *)data, size, start, duration);
+            ass_process_chunk(node->track, (char *)data, size, start, duration);
             (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
         }
     }
@@ -250,7 +202,7 @@ JNIEXPORT void JNICALL JNI_METHOD(nativeFlushTrack)(JNIEnv *env __attribute__((u
     Session *s = lock_session(handle);
     if (!s) return;
     OwnedTrack *node = *find_track(s, id);
-    if (node) s->flush_events(node->track);
+    if (node) ass_flush_events(node->track);
     s->last_frame = NULL;
     pthread_mutex_unlock(&s->mutex);
 }
@@ -262,7 +214,7 @@ JNIEXPORT void JNICALL JNI_METHOD(nativeFreeTrack)(JNIEnv *env __attribute__((un
     if (*link) {
         OwnedTrack *node = *link;
         *link = node->next;
-        s->free_track(node->track);
+        ass_free_track(node->track);
         free(node);
         s->last_frame = NULL;
     }
@@ -273,8 +225,8 @@ JNIEXPORT void JNICALL JNI_METHOD(nativeSetFrameSize)(JNIEnv *env __attribute__(
         jint width, jint height, jint storage_w, jint storage_h) {
     Session *s = lock_session(handle);
     if (!s) return;
-    s->set_frame_size(s->renderer, width, height);
-    if (storage_w > 0 && storage_h > 0) s->set_storage_size(s->renderer, storage_w, storage_h);
+    ass_set_frame_size(s->renderer, width, height);
+    if (storage_w > 0 && storage_h > 0) ass_set_storage_size(s->renderer, storage_w, storage_h);
     s->last_frame = NULL;
     pthread_mutex_unlock(&s->mutex);
 }
@@ -319,7 +271,7 @@ JNIEXPORT jint JNICALL JNI_METHOD(nativeRenderFrame)(JNIEnv *env, OWNER, jlong h
     int status = -1, changed = 0;
     OwnedTrack *node = *find_track(s, id);
     if (!node || !target) goto end;
-    ASS_Image *images = s->render_frame(s->renderer, node->track, time, &changed);
+    ASS_Image *images = ass_render_frame(s->renderer, node->track, time, &changed);
     if (!changed && holds_frame && s->last_frame == node->track) {
         status = 0;
         goto end;

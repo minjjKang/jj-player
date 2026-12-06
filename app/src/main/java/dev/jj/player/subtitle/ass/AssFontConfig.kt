@@ -10,13 +10,27 @@ import org.xmlpull.v1.XmlSerializer
 
 internal object AssFontConfig {
     private val systemDirs = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts", "/vendor/fonts")
-    private val aliases = buildMap {
-        fun add(names: List<String>, vararg fallback: String) = names.forEach { put(it, fallback.toList()) }
-        add(listOf("맑은 고딕", "Malgun Gothic", "나눔고딕", "NanumGothic", "나눔바른고딕", "NanumBarunGothic",
-            "굴림", "Gulim", "돋움", "Dotum", "Noto Sans KR"), "Noto Sans CJK KR", "sans-serif")
+    val aliases = buildMap<String, List<String>> {
+        fun add(names: List<String>, vararg fallback: String) {
+            for (name in names) put(name, names.filter { it != name } + fallback)
+        }
+        fun gothic(vararg names: String) = add(names.toList(), "Noto Sans CJK KR", "sans-serif")
+        fun serif(vararg names: String) = add(names.toList(), "Noto Serif CJK KR", "serif")
+        gothic("맑은 고딕", "Malgun Gothic")
+        gothic("나눔고딕", "NanumGothic")
+        gothic("나눔바른고딕", "NanumBarunGothic")
+        gothic("굴림", "Gulim")
+        gothic("돋움", "Dotum")
+        gothic("HY헤드라인M", "HYHeadLine-Medium")
+        gothic("HY견고딕", "HYGothic-Extra")
+        gothic("휴먼둥근헤드라인")
+        gothic("나눔스퀘어", "NanumSquare")
+        gothic("나눔스퀘어라운드", "NanumSquareRound")
+        for (family in listOf("Pretendard", "Gmarket Sans", "Apple SD Gothic Neo", "Noto Sans KR")) gothic(family)
         add(listOf("Noto Sans CJK KR"), "sans-serif")
-        add(listOf("나눔명조", "NanumMyeongjo", "바탕", "Batang", "궁서", "Gungsuh"),
-            "Noto Serif CJK KR", "serif")
+        serif("나눔명조", "NanumMyeongjo")
+        serif("바탕", "Batang")
+        serif("궁서", "Gungsuh")
         add(listOf("Arial", "Helvetica", "Verdana", "Trebuchet MS"), "Roboto", "sans-serif")
         add(listOf("Times New Roman", "Georgia", "Cambria"), "Noto Serif", "serif")
         add(listOf("Courier New", "Consolas", "Monaco"), "Droid Sans Mono", "monospace")

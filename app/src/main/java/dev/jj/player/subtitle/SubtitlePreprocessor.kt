@@ -19,6 +19,7 @@ data class PreparedSubtitle(
 object SubtitlePreprocessor {
 
     private const val CACHE_DIR_NAME = "subtitles"
+    private const val MAX_BYTES = 16 * 1024 * 1024
     private const val MAX_CACHE_FILES = 30
     private val imageExtensions = setOf("sup", "idx", "sub")
 
@@ -27,12 +28,17 @@ object SubtitlePreprocessor {
         sourceUri: Uri,
         preferredSmiClass: String? = null,
         fallbackCharset: String = "MS949",
-        appearance: AppSettings = AppSettings()
+        appearance: AppSettings = AppSettings(),
+        httpUserAgent: String? = null,
+        httpReferer: String? = null
     ): PreparedSubtitle? {
         val displayName = resolveDisplayName(context, sourceUri)
         val ext = displayName.substringAfterLast('.', "").lowercase()
 
-        if (ext in imageExtensions && !isTextSubFile(context, sourceUri, ext)) {
+        val http = SubtitleHttp(httpUserAgent, httpReferer)
+        val textSub = ext == "sub" && (readBytes(context, sourceUri, http, prefix = true) ?: return null)
+            .toString(Charsets.ISO_8859_1).trimStart().startsWith("{")
+        if (ext in imageExtensions && !textSub) {
             return PreparedSubtitle(
                 playbackUri = sourceUri,
                 sourceUri = sourceUri,
@@ -43,7 +49,7 @@ object SubtitlePreprocessor {
             )
         }
 
-        val bytes = readBytes(context, sourceUri) ?: return null
+        val bytes = readBytes(context, sourceUri, http) ?: return null
         val decoded = CharsetSniffer.decode(bytes, fallbackCharset)
         val cacheDir = File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
         pruneCache(cacheDir)
@@ -76,7 +82,7 @@ object SubtitlePreprocessor {
                 selectedSmiClass = parsed.selectedClass
             )
         } else {
-            val safeExt = ext.takeIf { it.isNotBlank() } ?: "srt"
+            val safeExt = ext.takeIf { it.isNotBlank() && it.all(Char::isLetterOrDigit) } ?: "srt"
             val hash = sha256Short(sourceUri.toString())
             val outFile = File(cacheDir, "$hash.$safeExt")
             outFile.writeText(decoded.text, Charsets.UTF_8)
@@ -91,42 +97,19 @@ object SubtitlePreprocessor {
         }
     }
 
-    private fun isTextSubFile(context: Context, uri: Uri, ext: String): Boolean {
-        if (ext != "sub") return false
-        val head = readBytes(context, uri, limit = 512) ?: return false
-        val text = String(head, Charsets.ISO_8859_1)
-        return text.trimStart().startsWith("{")
-    }
-
     private fun looksLikeSami(text: String): Boolean {
         return text.contains("<SAMI", ignoreCase = true) || text.contains("<SYNC", ignoreCase = true)
     }
 
-    private fun readBytes(context: Context, uri: Uri, limit: Int? = null): ByteArray? {
+    private fun readBytes(context: Context, uri: Uri, http: SubtitleHttp, prefix: Boolean = false): ByteArray? {
+        val limit = if (prefix) 512 else MAX_BYTES
         return runCatching {
-            if (uri.scheme.equals("file", ignoreCase = true)) {
-                val file = File(uri.path ?: return null)
-                if (!file.exists()) return null
-                file.inputStream().use { input ->
-                    if (limit != null) readUpTo(input, limit) else input.readBytes()
-                }
-            } else {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    if (limit != null) readUpTo(input, limit) else input.readBytes()
-                }
+            when (uri.scheme?.lowercase()) {
+                "http", "https" -> http.download(uri, limit, prefix)
+                "file" -> File(uri.path ?: return null).inputStream().use { SubtitleHttp.read(it, limit, prefix) }
+                else -> context.contentResolver.openInputStream(uri)?.use { SubtitleHttp.read(it, limit, prefix) }
             }
         }.getOrNull()
-    }
-
-    private fun readUpTo(input: java.io.InputStream, limit: Int): ByteArray {
-        val buf = ByteArray(limit)
-        var offset = 0
-        while (offset < limit) {
-            val read = input.read(buf, offset, limit - offset)
-            if (read <= 0) break
-            offset += read
-        }
-        return if (offset == limit) buf else buf.copyOf(offset)
     }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String {
@@ -144,6 +127,7 @@ object SubtitlePreprocessor {
                     }
             }
         }
+        // Android decodes lastPathSegment once, including UTF-8 and percent-encoded spaces.
         return uri.lastPathSegment ?: "subtitle.srt"
     }
 

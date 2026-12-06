@@ -37,6 +37,18 @@ class IntentParserTest {
     }
 
     @Test
+    fun `reads subtitle lists string arrays and single values`() {
+        val video = Uri.parse("http://127.0.0.1/video.mkv")
+        val sub = Uri.parse("http://127.0.0.1/video.ko.ass")
+        val second = Uri.parse("http://127.0.0.1/video.srt")
+        fun parse(extras: Intent.() -> Unit) = IntentParser.parse(Intent(Intent.ACTION_VIEW, video).apply(extras))?.subtitleUris
+        assertEquals(listOf(sub, second), parse { putParcelableArrayListExtra("subs", arrayListOf(sub, second)) })
+        assertEquals(listOf(sub, second), parse { putExtra("subs", arrayOf(sub.toString(), second.toString())) })
+        assertEquals(listOf(sub), parse { putExtra("subs", sub) })
+        assertEquals(listOf(sub), parse { putExtra("subs", sub.toString()) })
+    }
+
+    @Test
     fun `parses VIEW intent with VLC long position and from_start override`() {
         val videoUri = Uri.parse("smb://nas.local/movies/test.mkv")
         val intent = Intent(Intent.ACTION_VIEW, videoUri).apply {

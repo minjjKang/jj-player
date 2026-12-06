@@ -6,7 +6,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import dev.jj.player.media.HttpPageCache
+import dev.jj.player.subtitle.NetworkSubtitleResolver
+import dev.jj.player.subtitle.SubtitleHttp
 import dev.jj.player.media.UriResolver
 import dev.jj.player.subtitle.SubtitleFont
 import java.io.File
@@ -25,7 +26,7 @@ internal class LibassRenderWorker(
     private val video: Uri,
     private val sidecars: List<Uri>,
     private val customDir: File?,
-    private val cache: HttpPageCache?,
+    private val networkFontUris: List<Uri>?,
     private val agent: String?,
     private val referer: String?,
     private val changed: () -> Unit
@@ -147,7 +148,19 @@ internal class LibassRenderWorker(
             try {
                 loadSidecarFonts(::add)
                 refresh()
-                MkvFontAttachmentExtractor.extract(context, video, cache, agent, referer, ::add)
+                // Explicit, manually added and embedded tracks may start without a discovery result.
+                val urls = networkFontUris ?: NetworkSubtitleResolver.findFonts(video, agent, referer)
+                val http = SubtitleHttp(agent, referer)
+                var remaining = MkvFontAttachmentExtractor.MAX_TOTAL
+                for (uri in urls.take(16)) {
+                    if (closed || remaining <= 0) break
+                    val limit = minOf(remaining, MkvFontAttachmentExtractor.MAX_FONT)
+                    val bytes = runCatching { http.download(uri, limit) }.getOrNull() ?: continue
+                    add(uri.lastPathSegment ?: continue, bytes)
+                    remaining -= bytes.size
+                    refresh()
+                }
+                if (!closed) MkvFontAttachmentExtractor.extract(context, video, agent, referer, ::add)
             } catch (error: Exception) {
                 if (!closed) Log.w("JJLibass", "Could not read subtitle fonts", error)
             } finally {
