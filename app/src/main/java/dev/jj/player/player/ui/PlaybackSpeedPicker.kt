@@ -37,6 +37,7 @@ import dev.jj.player.R
 import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.playerOverlayPill
+import dev.jj.player.ui.theme.playerOverlaySelection
 
 internal val playerActionButtonSize = 46.dp
 private val playbackSpeedPresets = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
@@ -115,7 +116,7 @@ internal fun PlaybackSpeedPicker(
                         modifier = Modifier
                             .size(playerActionButtonSize)
                             .clip(CircleShape)
-                            .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                            .background(if (selected) playerOverlaySelection else Color.Transparent)
                             .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(rate) }),
                         contentAlignment = Alignment.Center
                     ) {

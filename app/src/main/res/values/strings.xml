@@ -81,10 +81,21 @@
     <string name="media_info">정보</string>
     <string name="more_options">더보기</string>
     <string name="tools_dialog_title">재생 도구</string>
+    <string name="player_tool_status">%1$s: %2$s</string>
+    <string name="player_tool_status_off">꺼짐</string>
     <string name="playback_speed">재생 속도</string>
     <string name="audio_delay">오디오 지연</string>
+    <string name="delay_seconds">%1$ss</string>
+    <string name="delay_milliseconds">%1$sms</string>
     <string name="ab_repeat">A-B 구간 반복</string>
+    <string name="ab_repeat_range">A=%1$s → B=%2$s</string>
+    <string name="ab_repeat_start_only">A=%1$s (B 미설정)</string>
+    <string name="ab_repeat_set_start">A 지정</string>
+    <string name="ab_repeat_set_end">B 지정</string>
+    <string name="ab_repeat_clear">해제</string>
     <string name="sleep_timer">수면 타이머</string>
+    <string name="sleep_timer_off">끔</string>
+    <string name="sleep_timer_minutes">%1$d분</string>
     <string name="screenshot">스크린샷 저장</string>
     <string name="pip_mode">PiP 창 모드</string>
     <string name="previous_video">이전 파일</string>
