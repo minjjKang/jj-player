@@ -21,6 +21,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.SeekParameters
@@ -34,6 +35,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -185,11 +188,32 @@ internal class ExoPlayerEngine(
         @Volatile var decoderMode: DecoderMode = DecoderMode.AUTO
         @Volatile var subtitleDelayUs: Long = 0L
         @Volatile var audioDelayUs: Long = 0L
+        @Volatile var fastPollUntilMs = 0L
         val volumeBoost = VolumeBoostAudioProcessor()
 
         init {
             setMediaCodecSelector(DecoderWarmup.selectorFor { decoderMode })
             setEnableDecoderFallback(true)
+            if (Build.VERSION.SDK_INT >= 34) experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
+        }
+
+        override fun buildVideoRenderers(
+            context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
+            enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: VideoRendererEventListener,
+            allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>
+        ) {
+            val first = out.size
+            super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
+                eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+            for (i in first until out.size) {
+                out[i] = object : ForwardingRenderer(out[i]) {
+                    override fun getDurationToProgressUs(positionUs: Long, elapsedRealtimeUs: Long): Long {
+                        val delay = super.getDurationToProgressUs(positionUs, elapsedRealtimeUs)
+                        // A preallocated synchronous codec cannot signal output availability.
+                        return if (elapsedRealtimeUs / 1_000L < fastPollUntilMs) minOf(delay, 1_000L) else delay
+                    }
+                }
+            }
         }
 
         @Volatile var videoWarmup: DecoderWarmup? = null
@@ -339,6 +363,7 @@ internal class ExoPlayerEngine(
         pause = player::pause,
         play = player::play,
         setScrubbing = { enabled ->
+            built.renderers.fastPollUntilMs = if (enabled) Long.MAX_VALUE else SystemClock.elapsedRealtime() + 450
             if (!enabled) handler.removeCallbacks(settleScrub)
             if (Build.VERSION.SDK_INT >= 35) {
                 output?.frame?.requestedFrameRate = if (enabled) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
@@ -352,6 +377,7 @@ internal class ExoPlayerEngine(
     private val settleScrub: Runnable = Runnable { scrubPlayback.settle() }
     private var volumePercent = 100
     @Volatile private var benchScrubbing = false
+    @Volatile private var liveFrameMs = C.TIME_UNSET
     @Volatile private var benchAwaitingResume = false
     private var resumeOnForeground = false
     private var resumeAfterPreview = false
@@ -376,9 +402,10 @@ internal class ExoPlayerEngine(
     }
 
     init {
-        if (BuildConfig.DEBUG) {
-            player.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
-                val ptsMs = presentationTimeUs / 1_000L
+        player.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+            val ptsMs = presentationTimeUs / 1_000L
+            liveFrameMs = ptsMs
+            if (BuildConfig.DEBUG) {
                 val now = SystemClock.elapsedRealtime()
                 if (benchScrubbing) {
                     Log.d("JJScrubBench", "frame pts=$ptsMs t=$now")
@@ -818,7 +845,8 @@ internal class ExoPlayerEngine(
 
     fun scrubTo(target: Long, snap: Boolean): Long {
         if (!scrubPlayback.isActive) return target
-        val sync = nearestVideoSync(target)
+        val samples = videoSyncSamples(target)
+        val sync = samples?.nearestMs
         val position = if (snap) sync ?: target else target
         if (BuildConfig.DEBUG) {
             Log.d("JJScrubBench", "input target=$position t=${SystemClock.elapsedRealtime()}")
@@ -826,7 +854,8 @@ internal class ExoPlayerEngine(
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
         val video = state.value.videoMeta
         val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
-        scrubPlayback.move(target, sync, snap, lowResolution)
+        scrubPlayback.move(target, sync, snap, lowResolution, liveFrameMs.takeUnless { it == C.TIME_UNSET },
+            samples?.precedingMs, SystemClock.elapsedRealtime())
         handler.removeCallbacks(settleScrub)
         if (!snap) handler.postDelayed(settleScrub, 140)
         return position
@@ -834,18 +863,20 @@ internal class ExoPlayerEngine(
 
     fun endScrub(target: Long, snap: Boolean = false) {
         if (!scrubPlayback.isActive) return
-        val position = if (snap) nearestVideoSync(target) ?: target else target
+        val sync = videoSyncSamples(target)?.nearestMs
+        val position = if (snap) sync ?: target else target
         if (BuildConfig.DEBUG) {
             benchScrubbing = false
             benchAwaitingResume = scrubPlayback.willResume
             Log.d("JJScrubBench", "end target=$position t=${SystemClock.elapsedRealtime()}")
         }
-        scrubPlayback.commit(position)
+        scrubPlayback.commit(position, sync, liveFrameMs.takeUnless { it == C.TIME_UNSET },
+            SystemClock.elapsedRealtime(), currentPositionMs())
     }
 
-    private fun nearestVideoSync(targetMs: Long): Long? {
+    private fun videoSyncSamples(targetMs: Long): ScrubKeyframes.SyncSamples? {
         val track = state.value.videoTracks.firstOrNull { it.isSelected } ?: return null
-        return keyframes.nearestMs(targetMs, track.id)
+        return keyframes.samples(targetMs, track.id)
     }
 
     override fun seekBy(deltaMs: Long) = seekTo(currentPositionMs() + deltaMs)
@@ -1046,6 +1077,8 @@ internal class ExoPlayerEngine(
         built.renderers.subtitleDelayUs = 0L
         built.renderers.audioDelayUs = 0L
         scrubPlayback.end(resumePlayback = false)
+        liveFrameMs = C.TIME_UNSET
+        built.renderers.fastPollUntilMs = 0L
         cache?.close()
         cache = null
         firstFrame.value = false
