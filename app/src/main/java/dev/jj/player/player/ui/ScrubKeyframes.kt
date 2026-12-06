@@ -34,6 +34,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 internal class ScrubKeyframes(
     private val delegate: ExtractorsFactory = DefaultExtractorsFactory(),
+    private val matroskaOutput: ((ExtractorOutput) -> ExtractorOutput)? = null,
     private val onInitialTrackFormat: ((Int, Format) -> Unit)? = null
 ) : ExtractorsFactory by delegate {
     private data class Index(val map: SeekMap, val videoTracks: List<Int>)
@@ -102,7 +103,7 @@ internal class ScrubKeyframes(
         if (extractor is Mp4Extractor || extractor is MatroskaExtractor) {
             object : ForwardingExtractor(extractor) {
                 override fun init(output: ExtractorOutput) {
-                    super.init(object : ForwardingExtractorOutput(output) {
+                    val observedOutput = object : ForwardingExtractorOutput(output) {
                         private val videoTracks = mutableListOf<Int>()
                         private var firstAudioId: Int? = null
 
@@ -131,7 +132,11 @@ internal class ScrubKeyframes(
                             }
                             super.seekMap(seekMap)
                         }
-                    })
+                    }
+                    super.init(
+                        if (extractor is MatroskaExtractor && matroskaOutput != null) matroskaOutput.invoke(observedOutput)
+                        else observedOutput
+                    )
                 }
             }
         } else extractor

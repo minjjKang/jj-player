@@ -255,7 +255,8 @@ class VlcPlayerEngine(
         audioDelayUs: Long,
         externalSubtitleUri: Uri?,
         httpUserAgent: String?,
-        httpReferer: String?
+        httpReferer: String?,
+        subtitleSourceUris: List<Uri>
     ) {
         selectFirstExternalSubtitle = selectFirstSubtitle
         swFallbackAttemptedForCurrentOpen = false

@@ -12,6 +12,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+import dev.jj.player.subtitle.ass.AssCuePayload
+import dev.jj.player.subtitle.ass.AssFontResolver
+import dev.jj.player.subtitle.ass.AssSubtitleView
 import java.io.File
 import org.videolan.libvlc.util.VLCVideoLayout
 
@@ -22,6 +25,10 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         val video = SurfaceView(context).also(frame::addView)
         private var subtitles: SubtitleView? = null
         private var subtitleConfig: VlcEngineConfig? = null
+        private var assView: AssSubtitleView? = null
+        private var assFonts: AssFontResolver? = null
+        private var assPositionUs: () -> Long = { 0L }
+        private var assPlaying: () -> Boolean = { false }
 
         fun applySubtitleStyle(config: VlcEngineConfig) {
             subtitleConfig = config
@@ -29,6 +36,20 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         }
 
         fun showCues(cues: List<Cue>) {
+            val ass = cues.mapNotNull(AssCuePayload::decode)
+            if (ass.isNotEmpty()) {
+                subtitles?.setCues(emptyList())
+                val view = assView ?: AssSubtitleView(frame.context).also {
+                    it.positionUs = assPositionUs
+                    it.isPlaying = assPlaying
+                    it.fontResolver = assFonts
+                    frame.addView(it, FrameLayout.LayoutParams(-1, -1))
+                    assView = it
+                }
+                view.show(ass)
+                return
+            }
+            assView?.show(emptyList())
             if (subtitles == null && cues.isNotEmpty()) {
                 subtitles = SubtitleView(frame.context).also { view ->
                     subtitleConfig?.let { configureSubtitleView(view, it) }
@@ -36,6 +57,25 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
                 }
             }
             subtitles?.setCues(cues)
+        }
+
+        fun configureAss(fonts: AssFontResolver?, positionUs: () -> Long, playing: () -> Boolean) {
+            assFonts = fonts
+            assPositionUs = positionUs
+            assPlaying = playing
+            assView?.let {
+                it.fontResolver = fonts
+                it.positionUs = positionUs
+                it.isPlaying = playing
+            }
+        }
+
+        fun invalidateAssFonts() {
+            assView?.fontsChanged()
+        }
+
+        fun invalidateAssPosition() {
+            assView?.invalidate()
         }
 
         private fun configureSubtitleView(view: SubtitleView, config: VlcEngineConfig) {

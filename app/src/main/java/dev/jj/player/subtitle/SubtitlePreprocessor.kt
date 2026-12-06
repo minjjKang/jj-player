@@ -56,12 +56,13 @@ object SubtitlePreprocessor {
             val parsed = if (customSrt != null) SamiParseResult(emptyList(), "", customSrt)
                 else SamiParser.parse(decoded.text, preferredClass = preferredSmiClass)
             if (parsed.cues.isEmpty()) return null
+            val style = appearance.sanitized()
             val assText = AssWriter.write(
-                parsed.cues, displayName, family ?: "Noto Sans KR", appearance.subtitleColor,
-                fontSize = if (customSrt != null) 720 / appearance.subtitleRelFontSize else 44,
-                bold = customSrt != null && appearance.subtitleBold,
-                outline = if (customSrt != null) appearance.subtitleOutlineThickness else 2,
-                backgroundOpacity = if (customSrt != null) appearance.subtitleBackgroundOpacity else 0
+                parsed.cues, displayName, family ?: "Noto Sans KR", style.subtitleColor,
+                fontSize = 720 / style.subtitleRelFontSize,
+                bold = style.subtitleBold,
+                outline = style.subtitleOutlineThickness,
+                backgroundOpacity = style.subtitleBackgroundOpacity
             )
             val hash = sha256Short("${sourceUri}|${parsed.selectedClass}|$assText")
             val outFile = File(cacheDir, "$hash.ass")

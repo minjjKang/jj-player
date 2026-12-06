@@ -34,6 +34,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
@@ -57,6 +58,11 @@ import dev.jj.player.R
 import dev.jj.player.media.CachedVideoDataSource
 import dev.jj.player.media.HttpPageCache
 import dev.jj.player.player.ui.ScrubKeyframes
+import dev.jj.player.subtitle.ass.AssFontResolver
+import dev.jj.player.subtitle.ass.AssMedia3Parser
+import dev.jj.player.subtitle.ass.EmbeddedAssExtractorOutput
+import dev.jj.player.subtitle.ass.NonAssSubtitleParserFactory
+import java.io.File
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.FutureTask
@@ -316,7 +322,8 @@ internal class ExoPlayerEngine(
     private var pendingSelectExternalSubtitle = false
     private var activeSubtitleDataSource: DataSource.Factory? = null
     private var activeVideoSourceBuilder: ((Boolean) -> MediaSource)? = null
-    private var subtitleParserFactory: DefaultSubtitleParserFactory? = null
+    private val subtitleParserFactory = DefaultSubtitleParserFactory()
+    private var assFonts: AssFontResolver? = null
     private var fallback: ((DecoderMode?, (PlayerEngine) -> Unit) -> Unit)? = null
     private var retryWithoutPageCache: (() -> Unit)? = null
     private var anchorMs: Long? = null
@@ -393,6 +400,16 @@ internal class ExoPlayerEngine(
             }
             override fun onCues(cueGroup: CueGroup) {
                 output?.showCues(cueGroup.cues)
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                output?.invalidateAssPosition()
+            }
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                output?.invalidateAssPosition()
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) = updateVideoSize(videoSize)
             override fun onRenderedFirstFrame() {
@@ -476,16 +493,20 @@ internal class ExoPlayerEngine(
         uri: Uri, title: String, startPositionMs: Long, decoderMode: DecoderMode, aspectMode: AspectMode,
         playbackRate: Float, subtitleUris: List<Uri>, subtitleLabels: List<String>, selectFirstSubtitle: Boolean,
         preferredAudioTrackId: Int?, preferredSubtitleTrackId: Int?, spuDelayUs: Long, audioDelayUs: Long,
-        externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?
+        externalSubtitleUri: Uri?, httpUserAgent: String?, httpReferer: String?, subtitleSourceUris: List<Uri>
     ) {
         if (state.value.uri != null) stop()
+        assFonts = AssFontResolver(config.subtitleFontDirectory?.let { File(it, "font.ttf") }, uri) {
+            output?.invalidateAssFonts()
+        }
+        output?.let(::configureAssOverlay)
         built.renderers.decoderMode = decoderMode
         built.renderers.subtitleDelayUs = spuDelayUs
         built.renderers.audioDelayUs = audioDelayUs
         built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
         preferredAudio = preferredAudioTrackId
         preferredText = preferredSubtitleTrackId
-        val parsedSubtitles = parseExternalSubtitles(subtitleUris, subtitleLabels, externalSubtitleUri)
+        val parsedSubtitles = parseExternalSubtitles(subtitleUris, subtitleLabels, externalSubtitleUri, subtitleSourceUris)
         externalSubtitles = parsedSubtitles.orEmpty()
         pendingSelectExternalSubtitle = externalSubtitles.isNotEmpty() && selectFirstSubtitle && preferredSubtitleTrackId != -1
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverrides()
@@ -528,11 +549,15 @@ internal class ExoPlayerEngine(
             "mp4", "m4v", "mov" -> ScrubKeyframes(ExtractorsFactory {
                 val subtitles = DefaultSubtitleParserFactory()
                 arrayOf(Mp4Extractor(subtitles), FragmentedMp4Extractor(subtitles))
-            }, onTrackFormat)
+            }, onInitialTrackFormat = onTrackFormat)
             "mkv", "webm" -> ScrubKeyframes(ExtractorsFactory {
-                arrayOf<androidx.media3.extractor.Extractor>(MatroskaExtractor(DefaultSubtitleParserFactory()))
-            }, onTrackFormat)
-            else -> ScrubKeyframes(onInitialTrackFormat = onTrackFormat)
+                arrayOf<androidx.media3.extractor.Extractor>(MatroskaExtractor(NonAssSubtitleParserFactory))
+            }, ::EmbeddedAssExtractorOutput, onTrackFormat)
+            else -> ScrubKeyframes(
+                DefaultExtractorsFactory().setSubtitleParserFactory(NonAssSubtitleParserFactory),
+                ::EmbeddedAssExtractorOutput,
+                onTrackFormat
+            )
         }
         val videoBuilder: (Boolean) -> MediaSource = { useCache ->
             val currentPages = if (useCache) cache else null
@@ -609,12 +634,13 @@ internal class ExoPlayerEngine(
     private fun parseExternalSubtitles(
         uris: List<Uri>,
         labels: List<String>,
-        sourceUri: Uri?
+        sourceUri: Uri?,
+        sources: List<Uri>
     ): List<ExternalSubtitle>? {
         if (uris.isEmpty()) return emptyList()
         return uris.mapIndexed { index, subUri ->
             val mime = ExoSubtitleSupport.mimeTypeFor(subUri) ?: return null
-            val source = if (index == 0) sourceUri else null
+            val source = sources.getOrNull(index) ?: sourceUri.takeIf { index == 0 }
             val label = ExoSubtitleSupport.labelFor(subUri, source, labels.getOrNull(index), index)
             ExternalSubtitle(subUri, source, label, mime)
         }
@@ -623,7 +649,6 @@ internal class ExoPlayerEngine(
     private fun wrapWithSubtitles(videoSource: MediaSource): MediaSource {
         if (externalSubtitles.isEmpty()) return videoSource
         val dataSource = activeSubtitleDataSource ?: return videoSource
-        val parserFactory = subtitleParserFactory ?: DefaultSubtitleParserFactory().also { subtitleParserFactory = it }
         val subtitleSources = externalSubtitles.mapIndexed { index, sub ->
             val format = Format.Builder()
                 .setId("ext:$index")
@@ -632,7 +657,10 @@ internal class ExoPlayerEngine(
                 .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
             val extractors = ExtractorsFactory {
-                arrayOf(DelayedSubtitleExtractor(parserFactory.create(format), format) { built.renderers.subtitleDelayUs })
+                val parser = if (sub.mimeType == MimeTypes.TEXT_SSA) {
+                    AssMedia3Parser(sub.sourceUri?.toString())
+                } else subtitleParserFactory.create(format)
+                arrayOf(DelayedSubtitleExtractor(parser, format) { built.renderers.subtitleDelayUs })
             }
             ProgressiveMediaSource.Factory(dataSource, extractors)
                 .createMediaSource(MediaItem.fromUri(sub.playbackUri))
@@ -658,11 +686,20 @@ internal class ExoPlayerEngine(
         host = layout
         val surface = layout.preparePrimary()
         surface.applySubtitleStyle(config)
+        configureAssOverlay(surface)
         output = surface
         player.setVideoSurfaceView(surface.video)
         surface.showCues(player.currentCues.cues)
         updateVideoSize(player.videoSize)
         applyAspect()
+    }
+
+    private fun configureAssOverlay(surface: PlaybackVideoLayout.PrimarySurface) {
+        surface.configureAss(
+            assFonts,
+            { player.currentPosition * 1_000 - built.renderers.subtitleDelayUs },
+            { player.isPlaying }
+        )
     }
 
     private fun updateVideoSize(size: VideoSize) {
@@ -863,8 +900,11 @@ internal class ExoPlayerEngine(
             )
         }
     }
-    fun openDiscoveredSubtitles(uris: List<Uri>, selectFirst: Boolean, source: Uri, labels: List<String> = emptyList()) {
-        val parsed = parseExternalSubtitles(uris, labels, source)
+    fun openDiscoveredSubtitles(
+        uris: List<Uri>, selectFirst: Boolean, source: Uri,
+        labels: List<String> = emptyList(), sources: List<Uri> = emptyList()
+    ) {
+        val parsed = parseExternalSubtitles(uris, labels, source, sources)
         if (parsed == null) {
             discoveredSidecars = Sidecars(uris, selectFirst, source)
             requestFallback()
@@ -955,6 +995,12 @@ internal class ExoPlayerEngine(
     override fun dismissVlcDialog() = Unit
 
     override fun stop() {
+        assFonts?.close()
+        assFonts = null
+        output?.let {
+            configureAssOverlay(it)
+            it.showCues(emptyList())
+        }
         built.renderers.videoWarmup?.close()
         built.renderers.audioWarmup?.close()
         built.renderers.videoWarmup = null

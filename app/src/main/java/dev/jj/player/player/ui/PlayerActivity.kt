@@ -809,7 +809,8 @@ class PlayerActivity : ComponentActivity() {
                 audioDelayUs = saved?.audioDelayUs ?: 0L,
                 externalSubtitleUri = firstSource,
                 httpUserAgent = request.httpUserAgent,
-                httpReferer = request.httpReferer
+                httpReferer = request.httpReferer,
+                subtitleSourceUris = prepared.map { it.sourceUri }
             )
             if (!serviceBound) {
                 serviceStartPending = true
@@ -908,7 +909,8 @@ class PlayerActivity : ComponentActivity() {
                             uris = discovered.map { it.playbackUri },
                             selectFirst = select,
                             source = discovered.first().sourceUri,
-                            labels = discovered.map { it.displayName }
+                            labels = discovered.map { it.displayName },
+                            sources = discovered.map { it.sourceUri }
                         )
                     } else {
                         discovered.forEachIndexed { index, subtitle ->

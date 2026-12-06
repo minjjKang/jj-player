@@ -31,7 +31,8 @@ interface PlayerEngine {
         audioDelayUs: Long = 0L,
         externalSubtitleUri: Uri? = null,
         httpUserAgent: String? = null,
-        httpReferer: String? = null
+        httpReferer: String? = null,
+        subtitleSourceUris: List<Uri> = emptyList()
     )
 
     fun play()
