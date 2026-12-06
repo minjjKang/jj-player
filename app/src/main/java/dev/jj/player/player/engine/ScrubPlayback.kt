@@ -12,7 +12,7 @@ internal class ScrubPlayback(
     private var lastPreview: Pair<Long, Boolean>? = null
     private var fingerPositionMs: Long? = null
     private var movedAtMs: Long? = null
-    private var rapidMotion = false
+    private var lastRapidMoveMs: Long? = null
 
     val isActive get() = resumeAfterScrub != null
     val willResume get() = resumeAfterScrub == true
@@ -42,21 +42,25 @@ internal class ScrubPlayback(
         if (!snap && previous == targetMs) return
         if (previous != targetMs) {
             val elapsed = movedAtMs?.let { last -> nowMs?.minus(last) }
-            rapidMotion = previous != null && elapsed != null && elapsed in 0L..120L &&
+            if (previous != null && elapsed != null && elapsed in 0L..120L &&
                 abs(targetMs - previous) >= 4 * elapsed.coerceAtLeast(1)
+            ) lastRapidMoveMs = nowMs
             movedAtMs = nowMs
         }
         fingerPositionMs = targetMs
-        val forward = previous != null && targetMs > previous
+        val forward = (previous ?: displayedMs)?.let { targetMs > it } == true
+        val forwardBudgetMs = if (lowResolution) 480L else 240L
         val position = when {
-            snap || previous == null || syncMs == null -> syncMs ?: targetMs
-            displayedMs == null -> {
+            snap || syncMs == null -> syncMs ?: targetMs
+            displayedMs == null && previous != null -> {
                 // Before the first output timestamp, bound preroll from the known sync point.
                 val budget = if (!forward) 60L else if (lowResolution) 320L else 160L
                 targetMs.coerceIn(syncMs, syncMs + budget)
             }
-            forward && precedingSyncMs != null && displayedMs + 1 >= precedingSyncMs && displayedMs < targetMs -> {
-                val step = minOf(targetMs, displayedMs + if (lowResolution) 480L else 240L)
+            forward && displayedMs != null && precedingSyncMs != null &&
+                displayedMs + 1 >= precedingSyncMs && displayedMs < targetMs &&
+                (previous != null || targetMs - displayedMs <= forwardBudgetMs) -> {
+                val step = minOf(targetMs, displayedMs + forwardBudgetMs)
                 if (abs(targetMs - syncMs) < targetMs - step) syncMs else step
             }
             else -> syncMs
@@ -72,7 +76,7 @@ internal class ScrubPlayback(
     }
 
     fun settle() {
-        rapidMotion = false
+        lastRapidMoveMs = null
         fingerPositionMs?.let { preview(it, fast = false) }
     }
 
@@ -91,8 +95,9 @@ internal class ScrubPlayback(
         val submitted = lastPreview?.first
         val alreadyThere = displayedMs != null && displayedMs in near && currentMs != null && currentMs in near &&
             (submitted == null || submitted in near) && (lastPreview?.second != true || (syncMs != null && syncMs in near))
-        val age = movedAtMs?.let { last -> nowMs?.minus(last) }
-        val fastRelease = willResume && rapidMotion && age != null && age in 0L until 80L
+        // A tiny final touch delta should not turn a fling into a long exact preroll.
+        val age = lastRapidMoveMs?.let { last -> nowMs?.minus(last) }
+        val fastRelease = willResume && age != null && age in 0L until 80L
         // An exact request for the same target may still be draining; preserve that work.
         val atExactTarget = currentMs == positionMs && (submitted == null || submitted == positionMs) &&
             (lastPreview?.second != true || syncMs == positionMs)
@@ -111,7 +116,7 @@ internal class ScrubPlayback(
         resumeAfterScrub = null
         fingerPositionMs = null
         movedAtMs = null
-        rapidMotion = false
+        lastRapidMoveMs = null
         lastPreview = null
         setScrubbing(false)
         // Submit the exact final position after Media3 drains its queued preview seek.

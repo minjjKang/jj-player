@@ -8,6 +8,37 @@ class ScrubFrameSchedulingTest {
     private val scrub = ScrubPlayback({}, {}, {}, { target, fast -> seeks += target to fast })
 
     @Test
+    fun previewSizeAccountsForKeyframeCountAndSourceDimensions() {
+        val budget = 48L * 1024 * 1024
+        assertEquals(480, scrubKeyframeHeight(3840, 2160, 12, budget))
+        assertEquals(376, scrubKeyframeHeight(3840, 2160, 25, budget))
+        assertEquals(180, scrubKeyframeHeight(1920, 1080, 150, budget))
+        assertEquals(569, scrubKeyframeHeight(1080, 1920, 20, budget / 8))
+        assertEquals(120, scrubKeyframeHeight(160, 120, 25, budget))
+    }
+
+    @Test
+    fun firstForwardInputCanAdvanceFromTheLiveFrame() {
+        scrub.begin(true)
+        scrub.move(6_800, 6_000, false, displayedMs = 6_620, precedingSyncMs = 6_000)
+        assertEquals(listOf(6_800L to false), seeks)
+        scrub.end()
+        scrub.begin(true)
+        scrub.move(6_800, 6_000, false, displayedMs = 6_100, precedingSyncMs = 6_000)
+        assertEquals(6_000L to true, seeks.last())
+    }
+
+    @Test
+    fun smallFinalTouchDeltaDoesNotDiscardRecentFastMotion() {
+        scrub.begin(true)
+        scrub.move(1_000, 0, false, nowMs = 100)
+        scrub.move(4_000, 6_000, false, nowMs = 120)
+        scrub.move(4_001, 6_000, false, nowMs = 135)
+        scrub.commit(4_001, 6_000, displayedMs = 6_000, currentMs = 6_000, nowMs = 150)
+        assertEquals(listOf(0L to true, 6_000L to true), seeks)
+    }
+
+    @Test
     fun warmupCoversTheTimelineBeforeIncreasingDensity() {
         val times = scrubSampleTimes(150_000, 80)
         assertEquals(setOf(0L, 37_500L, 75_000L, 112_500L, 150_000L), times.take(5).toSet())

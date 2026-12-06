@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,17 +53,19 @@ internal class ScrubFrameCache(
         val dispatcher = Executors.newSingleThreadExecutor { task -> Thread(task, "Scrub frame cache") }
             .asCoroutineDispatcher()
         job = CoroutineScope(dispatcher).launch {
-            val scale = minOf(1.0, 512.0 / maxOf(width, height))
-            val outputHeight = (height * scale).roundToInt().coerceAtLeast(1)
-            val outputWidth = (width * scale).roundToInt().coerceAtLeast(1)
-            val capacity = (byteLimit / (outputWidth * outputHeight * 4L)).coerceIn(2, 128).toInt()
+            // Count at the smallest useful size first. Dense indices can then fit more real
+            // sync frames, while sparse indices can use the available pixels per keyframe.
+            val minimumScale = minOf(1.0, maxOf(320.0 / width, 180.0 / height))
+            val minPixels = width.toDouble() * height * minimumScale * minimumScale
+            val capacity = (byteLimit / (4.0 * minPixels)).toInt().coerceIn(2, 256)
             val lastMs = durationMs - 1
             val item = MediaItem.fromUri(uri)
-            val effect = Presentation.createForHeight(outputHeight)
             val selector = DecoderWarmup.selectorFor { decoderMode }
             val sync = ArrayDeque(scrubSyncTimes(lastMs, capacity) { keyframes.nearestMs(it) })
+            val outputHeight = scrubKeyframeHeight(width, height, sync.size, byteLimit)
+            val effect = Presentation.createForHeight(outputHeight)
             var detail: ArrayDeque<Long>? = null
-            val detailScale = minOf(scale, 384.0 / maxOf(width, height))
+            val detailScale = minOf(1.0, maxOf(minimumScale, 384.0 / maxOf(width, height)))
             val detailHeight = (height * detailScale).roundToInt().coerceAtLeast(1)
             val detailWidth = (width * detailScale).roundToInt().coerceAtLeast(1)
             val sourceFactory = DefaultMediaSourceFactory(source)
@@ -83,6 +86,7 @@ internal class ScrubFrameCache(
                             } finally {
                                 pending.cancel(false)
                             }
+                            decoded.bitmap.prepareToDraw()
                             store(ScrubFrame(decoded.presentationTimeMs, decoded.bitmap))
                             queue.removeFirst()
                         }
@@ -142,6 +146,14 @@ internal class ScrubFrameCache(
             bytes = 0
         }
     }
+}
+
+internal fun scrubKeyframeHeight(width: Int, height: Int, count: Int, budgetBytes: Long): Int {
+    // Use at most half the cache for sync frames when possible, leaving room for gap filling.
+    val pixelsPerFrame = budgetBytes / (8.0 * count.coerceAtLeast(1))
+    val affordableHeight = sqrt(pixelsPerFrame * height / width).toInt()
+    val minimumHeight = maxOf(180, kotlin.math.ceil(320.0 * height / width).toInt())
+    return minOf(height, maxOf(minimumHeight, minOf(480, affordableHeight)))
 }
 
 internal fun <T> NavigableMap<Long, T>.nearestFrame(targetMs: Long, windowMs: Long): T? {

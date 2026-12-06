@@ -907,13 +907,16 @@ internal class ExoPlayerEngine(
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
         val video = state.value.videoMeta
         val lowResolution = video != null && video.width in 1..1280 && video.height in 1..720
+        val targetChanged = fingerMs != position
         fingerMs = position
         if (samples != null && samples.spanMs > 0L) previewWindowMs = maxOf(3_500L, samples.spanMs)
         updateScrubFrame()
         scrubPlayback.move(target, sync, snap, lowResolution, liveFrameMs.takeUnless { it == C.TIME_UNSET },
             samples?.precedingMs, SystemClock.elapsedRealtime(), ::prepareIncrementalScrub)
-        handler.removeCallbacks(settleScrub)
-        if (!snap) handler.postDelayed(settleScrub, 80)
+        if (snap || targetChanged) {
+            handler.removeCallbacks(settleScrub)
+            if (!snap) handler.postDelayed(settleScrub, 80)
+        }
         return position
     }
 
