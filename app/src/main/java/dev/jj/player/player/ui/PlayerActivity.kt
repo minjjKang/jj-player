@@ -117,7 +117,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -1263,10 +1262,9 @@ private fun PlayerGestureScreen(
     var showDecoderDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSpuDialog by remember { mutableStateOf(false) }
-    var showInfoDialog by remember { mutableStateOf(false) }
     var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
     val canJump = state.isSeekable && state.durationMs > 0
-    var showToolsDialog by remember { mutableStateOf(false) }
+    var playbackPanel by remember(state.uri) { mutableStateOf<PlaybackPanel?>(null) }
     var showSpeedPicker by remember(engine, state.uri) { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
 
@@ -1285,8 +1283,10 @@ private fun PlayerGestureScreen(
     val latestOnSavePlaybackPosition by rememberUpdatedState(onSavePlaybackPosition)
 
     val activeSeekHud = hudState as? GestureHudState.Seek
-    val showControls = overlayVisible && !isLocked && !inPipMode && !showSpeedPicker
-    val showSeekBar = !isLocked && !inPipMode && !showSpeedPicker && (overlayVisible || activeSeekHud != null)
+    val playbackPanelOpen = playbackPanel != null
+    val showPlaybackOverlays = !inPipMode && !showSpeedPicker && !playbackPanelOpen
+    val showControls = overlayVisible && !isLocked && showPlaybackOverlays
+    val showSeekBar = !isLocked && showPlaybackOverlays && (overlayVisible || activeSeekHud != null)
     var seekBarWidthPx by remember { mutableIntStateOf(1) }
     var isScrubbing by remember(engine, state.uri) { mutableStateOf(false) }
     var wasPlayingBeforeScrub by remember(engine, state.uri) { mutableStateOf(false) }
@@ -1570,7 +1570,7 @@ private fun PlayerGestureScreen(
     }
 
     val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
-        showInfoDialog || showTimeDialog || showToolsDialog || showSpeedPicker || showPipPrompt ||
+        playbackPanelOpen || showTimeDialog || showSpeedPicker || showPipPrompt ||
         resumePrompt != null || activeDialog != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
@@ -1580,9 +1580,8 @@ private fun PlayerGestureScreen(
             showDecoderDialog = false
             showAudioDialog = false
             showSpuDialog = false
-            showInfoDialog = false
+            playbackPanel = null
             showTimeDialog = false
-            showToolsDialog = false
             showSpeedPicker = false
         }
     }
@@ -1848,11 +1847,11 @@ private fun PlayerGestureScreen(
                                 }
                                 PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
                                     overlayInteractionTick++
-                                    showInfoDialog = true
+                                    playbackPanel = PlaybackPanel.INFO
                                 }
                                 PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
                                     overlayInteractionTick++
-                                    showToolsDialog = true
+                                    playbackPanel = PlaybackPanel.TOOLS
                                 }
                             }
                         }
@@ -1864,7 +1863,7 @@ private fun PlayerGestureScreen(
                     } else {
                         transientInfoMsg
                     }
-                    if (!inPipMode && !showSpeedPicker && bottomInfoMsg != null) {
+                    if (showPlaybackOverlays && bottomInfoMsg != null) {
                         PlayerInfoPill(
                             label = bottomInfoMsg,
                             modifier = Modifier.padding(bottom = if (showSeekBar) 4.dp else 64.dp)
@@ -1978,9 +1977,38 @@ private fun PlayerGestureScreen(
                             .padding(end = actionInset, bottom = overlayVerticalInset)
                     )
                 }
+
+                val panel = playbackPanel
+                if (panel != null && !inPipMode) {
+                    val dismissPanel = { playbackPanel = null }
+                    PlaybackPanelDialog(
+                        title = stringResource(panel.titleRes),
+                        availableWidth = maxWidth,
+                        availableHeight = maxHeight,
+                        onDismiss = dismissPanel
+                    ) {
+                        when (panel) {
+                            PlaybackPanel.INFO -> PlayerInfoContent(state, displayTitle, zoomScale, preparedSubtitles)
+                            PlaybackPanel.TOOLS -> PlayerToolsContent(
+                                audioDelayUs = state.audioDelayUs,
+                                abStartMs = abStartMs,
+                                abEndMs = abEndMs,
+                                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                onAdjustAudioDelayUs = onAdjustAudioDelayUs,
+                                onSetAbStart = onSetAbStart,
+                                onSetAbEnd = onSetAbEnd,
+                                onClearAb = onClearAb,
+                                onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+                                onTakeScreenshot = onTakeScreenshot,
+                                onOpenSettings = onOpenSettings,
+                                onDismiss = dismissPanel
+                            )
+                        }
+                    }
+                }
             }
 
-            if (!inPipMode && !showSpeedPicker && state.isBuffering) {
+            if (showPlaybackOverlays && state.isBuffering) {
                 val bufferingLabel = stringResource(R.string.buffering)
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -2039,7 +2067,7 @@ private fun PlayerGestureScreen(
             }
         }
 
-        if (!inPipMode && !showSpeedPicker) {
+        if (showPlaybackOverlays) {
             GestureHudOverlay(
                 hudState = hudState,
                 showUnlockButton = isLocked && showUnlockButton,
@@ -2114,114 +2142,6 @@ private fun PlayerGestureScreen(
                 }) { Text(stringResource(R.string.jump_time_apply)) }
             },
             dismissButton = { JJSecondaryButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
-        )
-    }
-
-    if (showToolsDialog) {
-        PlayerToolsDialog(
-            audioDelayUs = state.audioDelayUs,
-            abStartMs = abStartMs,
-            abEndMs = abEndMs,
-            sleepTimerRemainingSec = sleepTimerRemainingSec,
-            onAdjustAudioDelayUs = onAdjustAudioDelayUs,
-            onSetAbStart = onSetAbStart,
-            onSetAbEnd = onSetAbEnd,
-            onClearAb = onClearAb,
-            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
-            onTakeScreenshot = onTakeScreenshot,
-            onOpenSettings = onOpenSettings,
-            onDismiss = { showToolsDialog = false }
-        )
-    }
-
-    if (showInfoDialog) {
-        JJAlertDialog(
-            onDismissRequest = { showInfoDialog = false },
-            title = { Text(stringResource(R.string.media_info)) },
-            text = {
-                val unavailable = stringResource(R.string.diagnostics_unavailable)
-                val meta = state.videoMeta
-                val diagnostics = state.diagnostics
-                val modules = diagnostics.modules
-                val metaText = meta?.takeIf { it.width > 0 && it.height > 0 }?.let {
-                    "${it.codec.orEmpty()} ${it.width}x${it.height}".trim()
-                } ?: meta?.codec ?: unavailable
-                val requested = stringResource(R.string.diagnostics_requested_decoder, state.requestedDecoderMode.label)
-                val active = stringResource(R.string.diagnostics_active_decoder, modules.decoder ?: unavailable)
-                val output = stringResource(R.string.diagnostics_video_output, modules.output ?: unavailable)
-                val depth = modules.decodedBitDepth?.let { stringResource(R.string.diagnostics_bits, it) }
-                val bitDepth = stringResource(R.string.diagnostics_bit_depth, depth ?: unavailable)
-                val sourceFps = stringResource(
-                    R.string.diagnostics_source_fps, diagnosticNumber(meta?.sourceFps, unavailable)
-                )
-                val displayedFps = stringResource(
-                    R.string.diagnostics_displayed_fps,
-                    diagnosticNumber(diagnostics.displayedFps, unavailable)
-                )
-                val decodeRate = stringResource(
-                    R.string.diagnostics_decode_rate,
-                    diagnosticNumber(diagnostics.decodedCountPerSecond, unavailable)
-                )
-                val counts = diagnostics.frameCounts
-                val frameCounts = if (counts != null) {
-                    stringResource(R.string.diagnostics_frame_counts, counts.decoded, counts.displayed, counts.lost)
-                } else {
-                    stringResource(R.string.diagnostics_frame_counts_missing, unavailable)
-                }
-                val loss = counts?.lossPercent?.let { stringResource(R.string.diagnostics_percent, it) }
-                val lossPercent = stringResource(R.string.diagnostics_loss, loss ?: unavailable)
-                val cpu = diagnostics.processCpuPercent?.let { stringResource(R.string.diagnostics_percent, it) }
-                val cpuPercent = stringResource(R.string.diagnostics_cpu, cpu ?: unavailable)
-                val thermal = stringResource(
-                    R.string.diagnostics_thermal, diagnostics.thermalStatus?.toString() ?: unavailable
-                )
-                val warning = if (diagnostics.sustainedFrameLoss) {
-                    stringResource(R.string.diagnostics_sustained_loss)
-                } else {
-                    null
-                }
-                val lowOutput = if (diagnostics.sustainedLowOutput) {
-                    stringResource(R.string.diagnostics_low_output)
-                } else {
-                    null
-                }
-                val subSummary = preparedSubtitles.firstOrNull()?.let {
-                    "${it.displayName} (${it.detectedCharset ?: "raw"})"
-                } ?: "없음"
-                Text(
-                    text = buildString {
-                        appendLine("제목: $displayTitle")
-                        appendLine(requested)
-                        appendLine(active)
-                        appendLine(output)
-                        appendLine("비디오: $metaText")
-                        appendLine(bitDepth)
-                        appendLine(sourceFps)
-                        appendLine(displayedFps)
-                        appendLine(decodeRate)
-                        appendLine(frameCounts)
-                        appendLine(lossPercent)
-                        appendLine(cpuPercent)
-                        appendLine(thermal)
-                        if (warning != null) appendLine(warning)
-                        if (lowOutput != null) appendLine(lowOutput)
-                        appendLine("화면비: ${state.aspectMode.label}")
-                        appendLine("배속: ${state.playbackRate}x")
-                        appendLine("줌: ${String.format(Locale.US, "%.2fx", zoomScale)}")
-                        appendLine("오디오 트랙: ${state.audioTracks.size}")
-                        appendLine("자막 트랙: ${state.subtitleTracks.size} (싱크 ${state.spuDelayUs / 1000L}ms)")
-                        appendLine("외부 자막: $subSummary")
-                        appendLine("최근 fast-seek: ${if (state.fastSeekLatencyMs >= 0) "${state.fastSeekLatencyMs}ms" else "측정 전"}")
-                    },
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle)
-                )
-            },
-            confirmButton = {
-                JJPrimaryButton(onClick = { showInfoDialog = false }) {
-                    Text(stringResource(R.string.close))
-                }
-            }
         )
     }
 
@@ -2785,8 +2705,10 @@ private fun PrecisionSeekBar(
     }
 }
 
-private fun diagnosticNumber(value: Double?, unavailable: String): String =
-    value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: unavailable
+private enum class PlaybackPanel(val titleRes: Int) {
+    INFO(R.string.media_info),
+    TOOLS(R.string.tools_dialog_title)
+}
 
 private fun formatDuration(ms: Long): String {
     val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)

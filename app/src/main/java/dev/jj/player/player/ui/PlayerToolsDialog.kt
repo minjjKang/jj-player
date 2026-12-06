@@ -8,44 +8,31 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.jj.player.R
 import dev.jj.player.ui.icons.PhotoCamera
 import dev.jj.player.ui.theme.JJSecondaryButton
-import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.playerOverlayBorder
 import dev.jj.player.ui.theme.playerOverlayPill
@@ -54,7 +41,7 @@ import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PlayerToolsDialog(
+internal fun PlayerToolsContent(
     audioDelayUs: Long,
     abStartMs: Long?,
     abEndMs: Long?,
@@ -86,102 +73,61 @@ fun PlayerToolsDialog(
     val sleepStatus = sleepTimerRemainingSec?.let {
         stringResource(R.string.sleep_minutes_remaining, (it + 59) / 60)
     } ?: offLabel
-    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.9f
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        CompositionLocalProvider(LocalContentColor provides Color.White) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .widthIn(max = 400.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight)
-                    .playerOverlayPill(shape = JJShapes.medium)
-                    .padding(horizontal = 16.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.tools_dialog_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f).semantics { heading() }
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.close),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-                HorizontalDivider(color = playerOverlayBorder)
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    PlayerToolSection(stringResource(R.string.audio_delay), audioDelayLabel) {
-                        PlayerDelayButtons(audioDelayUs, onAdjustAudioDelayUs) { label, onClick ->
-                            PlayerToolButton(label, onClick)
-                        }
-                    }
-                    PlayerToolSection(stringResource(R.string.ab_repeat), abStatus) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            PlayerToolButton(stringResource(R.string.ab_repeat_set_start), onSetAbStart)
-                            PlayerToolButton(stringResource(R.string.ab_repeat_set_end), onSetAbEnd)
-                            PlayerToolButton(stringResource(R.string.ab_repeat_clear), onClearAb)
-                        }
-                    }
-                    PlayerToolSection(stringResource(R.string.sleep_timer), sleepStatus) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            PlayerToolButton(
-                                label = stringResource(R.string.sleep_timer_off),
-                                onClick = { onSetSleepTimerMinutes(null) },
-                                highlighted = sleepTimerRemainingSec == null,
-                                modifier = Modifier.semantics { selected = sleepTimerRemainingSec == null }
-                            )
-                            for (minutes in listOf(15, 30, 45, 60)) {
-                                PlayerToolButton(stringResource(R.string.sleep_timer_minutes, minutes), {
-                                    onSetSleepTimerMinutes(minutes)
-                                })
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = playerOverlayBorder)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        PlayerToolButton(
-                            label = stringResource(R.string.screenshot),
-                            icon = Icons.Filled.PhotoCamera,
-                            onClick = {
-                                onDismiss()
-                                onTakeScreenshot()
-                            }
-                        )
-                        PlayerToolButton(
-                            label = stringResource(R.string.settings_title),
-                            icon = Icons.Filled.Settings,
-                            onClick = {
-                                onDismiss()
-                                onOpenSettings()
-                            }
-                        )
-                    }
-                }
+    PlayerToolSection(stringResource(R.string.audio_delay), audioDelayLabel) {
+        PlayerDelayButtons(audioDelayUs, onAdjustAudioDelayUs) { label, onClick ->
+            PlayerToolButton(label, onClick)
+        }
+    }
+    PlayerToolSection(stringResource(R.string.ab_repeat), abStatus) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            PlayerToolButton(stringResource(R.string.ab_repeat_set_start), onSetAbStart)
+            PlayerToolButton(stringResource(R.string.ab_repeat_set_end), onSetAbEnd)
+            PlayerToolButton(stringResource(R.string.ab_repeat_clear), onClearAb)
+        }
+    }
+    PlayerToolSection(stringResource(R.string.sleep_timer), sleepStatus) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            PlayerToolButton(
+                label = stringResource(R.string.sleep_timer_off),
+                onClick = { onSetSleepTimerMinutes(null) },
+                highlighted = sleepTimerRemainingSec == null,
+                modifier = Modifier.semantics { selected = sleepTimerRemainingSec == null }
+            )
+            for (minutes in listOf(15, 30, 45, 60)) {
+                PlayerToolButton(stringResource(R.string.sleep_timer_minutes, minutes), {
+                    onSetSleepTimerMinutes(minutes)
+                })
             }
         }
+    }
+    HorizontalDivider(color = playerOverlayBorder)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        PlayerToolButton(
+            label = stringResource(R.string.screenshot),
+            icon = Icons.Filled.PhotoCamera,
+            onClick = {
+                onDismiss()
+                onTakeScreenshot()
+            }
+        )
+        PlayerToolButton(
+            label = stringResource(R.string.settings_title),
+            icon = Icons.Filled.Settings,
+            onClick = {
+                onDismiss()
+                onOpenSettings()
+            }
+        )
     }
 }
 
