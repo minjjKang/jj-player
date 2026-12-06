@@ -1924,7 +1924,7 @@ private fun PlayerGestureScreen(
             if (showControls) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(56.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PlaybackOverlayButton(
