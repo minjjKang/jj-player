@@ -1736,7 +1736,7 @@ private fun PlayerGestureScreen(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(88.dp)
+                        .height(100.dp)
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.40f), Color.Transparent)))
                 )
             }
@@ -1745,7 +1745,7 @@ private fun PlayerGestureScreen(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(120.dp)
+                        .height(136.dp)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))))
                 )
             }
@@ -1775,27 +1775,28 @@ private fun PlayerGestureScreen(
                             Text(
                                 text = state.requestedDecoderMode.label,
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) { overlayInteractionTick++; showDecoderDialog = true }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             )
                             IconButton(
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(46.dp),
                                 onClick = { overlayInteractionTick++; showSpuDialog = true }
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp)) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = Icons.Filled.Subtitles,
                                         contentDescription = stringResource(R.string.subtitles),
-                                        tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f)
+                                        tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f),
+                                        modifier = Modifier.size(26.dp)
                                     )
                                     if (subtitleActive) {
                                         Box(
                                             Modifier
                                                 .align(Alignment.BottomCenter)
-                                                .size(6.dp, 2.dp)
+                                                .size(8.dp, 2.dp)
                                                 .background(Color.White, CircleShape)
                                         )
                                     }
@@ -1913,7 +1914,7 @@ private fun PlayerGestureScreen(
                 CircularProgressIndicator(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(if (showControls) 68.dp else 44.dp)
+                        .size(if (showControls) 84.dp else 52.dp)
                         .semantics { contentDescription = bufferingLabel },
                     color = Color.White.copy(alpha = 0.90f),
                     trackColor = Color.White.copy(alpha = 0.20f)
@@ -1923,14 +1924,14 @@ private fun PlayerGestureScreen(
             if (showControls) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(56.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PlaybackOverlayButton(
                         icon = Icons.Filled.SkipPrevious,
                         label = stringResource(R.string.previous_video),
-                        diameter = 44.dp,
-                        iconSize = 24.dp,
+                        diameter = 56.dp,
+                        iconSize = 30.dp,
                         fillAlpha = 0.34f
                     ) {
                         overlayInteractionTick++
@@ -1944,8 +1945,8 @@ private fun PlayerGestureScreen(
                     PlaybackOverlayButton(
                         icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         label = stringResource(if (state.isPlaying) R.string.pause else R.string.play),
-                        diameter = 58.dp,
-                        iconSize = 32.dp,
+                        diameter = 72.dp,
+                        iconSize = 40.dp,
                         fillAlpha = 0.42f
                     ) {
                         overlayInteractionTick++
@@ -1955,8 +1956,8 @@ private fun PlayerGestureScreen(
                     PlaybackOverlayButton(
                         icon = Icons.Filled.SkipNext,
                         label = stringResource(R.string.next_video),
-                        diameter = 44.dp,
-                        iconSize = 24.dp,
+                        diameter = 56.dp,
+                        iconSize = 30.dp,
                         fillAlpha = 0.34f,
                         enabled = hasNext
                     ) {
@@ -2541,7 +2542,8 @@ private fun BottomSeekBarContainer(
 @Composable
 private fun PlayerActionPill(content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier = Modifier.playerOverlayPill().padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.playerOverlayPill().padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
     )
@@ -2549,8 +2551,8 @@ private fun PlayerActionPill(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 private fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(modifier = Modifier.size(38.dp), onClick = onClick) {
-        Icon(icon, contentDescription = label, tint = Color.White)
+    IconButton(modifier = Modifier.size(46.dp), onClick = onClick) {
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
     }
 }
 
