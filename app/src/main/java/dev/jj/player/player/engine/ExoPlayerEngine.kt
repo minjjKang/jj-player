@@ -54,6 +54,7 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.jj.player.BuildConfig
 import dev.jj.player.R
 import dev.jj.player.media.CachedVideoDataSource
 import dev.jj.player.media.HttpPageCache
@@ -339,6 +340,8 @@ internal class ExoPlayerEngine(
         seek = ::seekTo
     )
     private var volumePercent = 100
+    @Volatile private var benchScrubbing = false
+    @Volatile private var benchAwaitingResume = false
     private var resumeOnForeground = false
     private var resumeAfterPreview = false
     private val playbackRequested get() = if (scrubPlayback.isActive) scrubPlayback.willResume else player.playWhenReady
@@ -362,6 +365,18 @@ internal class ExoPlayerEngine(
     }
 
     init {
+        if (BuildConfig.DEBUG) {
+            player.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+                val ptsMs = presentationTimeUs / 1_000L
+                val now = SystemClock.elapsedRealtime()
+                if (benchScrubbing) {
+                    Log.d("JJScrubBench", "frame pts=$ptsMs t=$now")
+                } else if (benchAwaitingResume) {
+                    benchAwaitingResume = false
+                    Log.d("JJScrubBench", "resumed pts=$ptsMs t=$now")
+                }
+            }
+        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage(config.audioLanguage.ifBlank { null })
             .setPreferredTextLanguage(config.subtitleLanguage.ifBlank { null })
@@ -781,6 +796,11 @@ internal class ExoPlayerEngine(
         player.seekTo(positionMs.coerceAtLeast(0L))
     }
     fun beginScrub() {
+        if (BuildConfig.DEBUG) {
+            benchScrubbing = true
+            benchAwaitingResume = false
+            Log.d("JJScrubBench", "begin t=${SystemClock.elapsedRealtime()}")
+        }
         scrubPlayback.begin(player.playWhenReady)
     }
 
@@ -788,6 +808,9 @@ internal class ExoPlayerEngine(
         if (!scrubPlayback.isActive) return target
         val sync = if (snap) keyframes.nearestMs(target) else null
         val position = sync ?: target
+        if (BuildConfig.DEBUG) {
+            Log.d("JJScrubBench", "input target=$position t=${SystemClock.elapsedRealtime()}")
+        }
         // Media3 coalesces seeks while decoding and retains the most recent requested position.
         scrubPlayback.preview(position, fast = sync != null)
         return position
@@ -796,6 +819,11 @@ internal class ExoPlayerEngine(
     fun endScrub(target: Long, snap: Boolean = false) {
         if (!scrubPlayback.isActive) return
         val position = if (snap) keyframes.nearestMs(target) ?: target else target
+        if (BuildConfig.DEBUG) {
+            benchScrubbing = false
+            benchAwaitingResume = scrubPlayback.willResume
+            Log.d("JJScrubBench", "end target=$position t=${SystemClock.elapsedRealtime()}")
+        }
         scrubPlayback.end(finalPositionMs = position)
     }
 
