@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -27,12 +26,10 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerToolsDialog(
-    playbackRate: Float,
     audioDelayUs: Long,
     abStartMs: Long?,
     abEndMs: Long?,
     sleepTimerRemainingSec: Int?,
-    onSetRate: (Float) -> Unit,
     onAdjustAudioDelayUs: (Long) -> Unit,
     onSetAbStart: () -> Unit,
     onSetAbEnd: () -> Unit,
@@ -51,26 +48,6 @@ fun PlayerToolsDialog(
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                JJSectionHeader("${stringResource(R.string.playback_speed)}: ${String.format(Locale.US, "%.2fx", playbackRate)}")
-                Slider(
-                    value = playbackRate.coerceIn(0.25f, 4.0f),
-                    valueRange = 0.25f..4.0f,
-                    onValueChange = { raw ->
-                        val snapped = (kotlin.math.round(raw * 20f) / 20f).coerceIn(0.25f, 4.0f)
-                        onSetRate(snapped)
-                    }
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { preset ->
-                        JJChip(
-                            selected = kotlin.math.abs(playbackRate - preset) < 0.02f,
-                            onClick = { onSetRate(preset) },
-                            label = "${preset}x"
-                        )
-                    }
-                }
-
-                JJHorizontalDivider()
                 JJSectionHeader("${stringResource(R.string.audio_delay)}: ${if (audioDelayMs > 0) "+$audioDelayMs" else "$audioDelayMs"}ms")
                 PlayerDelayButtons(audioDelayUs, onAdjustAudioDelayUs)
 

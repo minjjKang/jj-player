@@ -1266,6 +1266,7 @@ private fun PlayerGestureScreen(
     var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
     val canJump = state.isSeekable && state.durationMs > 0
     var showToolsDialog by remember { mutableStateOf(false) }
+    var showSpeedPicker by remember(engine, state.uri) { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
 
     val openSubtitleLauncher = rememberLauncherForActivityResult(
@@ -1283,8 +1284,8 @@ private fun PlayerGestureScreen(
     val latestOnSavePlaybackPosition by rememberUpdatedState(onSavePlaybackPosition)
 
     val activeSeekHud = hudState as? GestureHudState.Seek
-    val showControls = overlayVisible && !isLocked && !inPipMode
-    val showSeekBar = !isLocked && !inPipMode && (overlayVisible || activeSeekHud != null)
+    val showControls = overlayVisible && !isLocked && !inPipMode && !showSpeedPicker
+    val showSeekBar = !isLocked && !inPipMode && !showSpeedPicker && (overlayVisible || activeSeekHud != null)
     var seekBarWidthPx by remember { mutableIntStateOf(1) }
     var isScrubbing by remember(engine, state.uri) { mutableStateOf(false) }
     var wasPlayingBeforeScrub by remember(engine, state.uri) { mutableStateOf(false) }
@@ -1568,7 +1569,7 @@ private fun PlayerGestureScreen(
     }
 
     val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
-        showInfoDialog || showTimeDialog || showToolsDialog || showPipPrompt ||
+        showInfoDialog || showTimeDialog || showToolsDialog || showSpeedPicker || showPipPrompt ||
         resumePrompt != null || activeDialog != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
@@ -1581,6 +1582,7 @@ private fun PlayerGestureScreen(
             showInfoDialog = false
             showTimeDialog = false
             showToolsDialog = false
+            showSpeedPicker = false
         }
     }
 
@@ -1598,6 +1600,12 @@ private fun PlayerGestureScreen(
             overlayVisible = false
             onSystemBarsHide()
         }
+    }
+
+    fun dismissSpeedPicker() {
+        showSpeedPicker = false
+        overlayVisible = true
+        overlayInteractionTick++
     }
 
     fun currentSnapshot(): PlaybackSnapshot {
@@ -1770,6 +1778,7 @@ private fun PlayerGestureScreen(
                     .safeDrawingPadding()
             ) {
                 val sideInset = maxWidth * 0.10f
+                val actionInset = sideInset.coerceAtMost(((maxWidth - 320.dp) / 2).coerceAtLeast(0.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1835,10 +1844,6 @@ private fun PlayerGestureScreen(
                                     overlayInteractionTick++
                                     showInfoDialog = true
                                 }
-                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
-                                    overlayInteractionTick++
-                                    showToolsDialog = true
-                                }
                             }
                         }
                     }
@@ -1849,7 +1854,7 @@ private fun PlayerGestureScreen(
                     } else {
                         transientInfoMsg
                     }
-                    if (!inPipMode && bottomInfoMsg != null) {
+                    if (!inPipMode && !showSpeedPicker && bottomInfoMsg != null) {
                         PlayerInfoPill(
                             label = bottomInfoMsg,
                             modifier = Modifier.padding(bottom = if (showSeekBar) 4.dp else 64.dp)
@@ -1862,6 +1867,14 @@ private fun PlayerGestureScreen(
                             .padding(horizontal = sideInset),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if (showControls && (abStartMs != null || sleepTimerRemainingSec != null)) {
+                            PlayerStatusBadges(
+                                abStartMs = abStartMs,
+                                abEndMs = abEndMs,
+                                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                modifier = Modifier.align(Alignment.Start).padding(bottom = 4.dp)
+                            )
+                        }
                         BottomSeekBarContainer(
                             visible = showSeekBar,
                             canScrub = showControls && canJump && activeSeekHud == null,
@@ -1905,36 +1918,42 @@ private fun PlayerGestureScreen(
                                 revertSeekPreview(seekBarStartMs)
                             }
                         )
-                        if (showControls) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PlayerStatusBadges(
-                                    abStartMs = abStartMs,
-                                    abEndMs = abEndMs,
-                                    sleepTimerRemainingSec = sleepTimerRemainingSec,
-                                    playbackRate = state.playbackRate,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                PlayerActionPill {
-                                    PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
-                                        overlayInteractionTick++
-                                        isLocked = true
-                                    }
-                                    PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
-                                        overlayInteractionTick++
-                                        onEnterPip()
-                                    }
-                                    PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
-                                        overlayInteractionTick++
-                                        onCycleAspect()
-                                    }
-                                    PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
-                                        overlayInteractionTick++
-                                        onToggleRotation()
-                                    }
+                    }
+                    if (showControls) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = actionInset, end = actionInset, top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            PlayerActionPill(compact = true) {
+                                PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
+                                    overlayInteractionTick++
+                                    isLocked = true
+                                }
+                                PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
+                                    overlayInteractionTick++
+                                    onEnterPip()
+                                }
+                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                                    overlayInteractionTick++
+                                    showToolsDialog = true
+                                }
+                            }
+                            PlayerActionPill(compact = true) {
+                                PlaybackSpeedButton(state.playbackRate) {
+                                    singleTapJob?.cancel()
+                                    doubleTapChainJob?.cancel()
+                                    longPressJob?.cancel()
+                                    gestureController.onCancel()
+                                    showSpeedPicker = true
+                                }
+                                PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
+                                    overlayInteractionTick++
+                                    onCycleAspect()
+                                }
+                                PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
+                                    overlayInteractionTick++
+                                    onToggleRotation()
                                 }
                             }
                         }
@@ -1942,7 +1961,7 @@ private fun PlayerGestureScreen(
                 }
             }
 
-            if (!inPipMode && state.isBuffering) {
+            if (!inPipMode && !showSpeedPicker && state.isBuffering) {
                 val bufferingLabel = stringResource(R.string.buffering)
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -2001,11 +2020,22 @@ private fun PlayerGestureScreen(
             }
         }
 
-        if (!inPipMode) {
+        if (!inPipMode && !showSpeedPicker) {
             GestureHudOverlay(
                 hudState = hudState,
                 showUnlockButton = isLocked && showUnlockButton,
                 onUnlock = { isLocked = false }
+            )
+        }
+
+        if (showSpeedPicker && !inPipMode) {
+            PlaybackSpeedPicker(
+                playbackRate = state.playbackRate,
+                onSelect = { rate ->
+                    onSetRate(rate)
+                    dismissSpeedPicker()
+                },
+                onDismiss = ::dismissSpeedPicker
             )
         }
     }
@@ -2081,12 +2111,10 @@ private fun PlayerGestureScreen(
 
     if (showToolsDialog) {
         PlayerToolsDialog(
-            playbackRate = state.playbackRate,
             audioDelayUs = state.audioDelayUs,
             abStartMs = abStartMs,
             abEndMs = abEndMs,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
-            onSetRate = onSetRate,
             onAdjustAudioDelayUs = onAdjustAudioDelayUs,
             onSetAbStart = onSetAbStart,
             onSetAbEnd = onSetAbEnd,
@@ -2573,10 +2601,10 @@ private fun BottomSeekBarContainer(
 }
 
 @Composable
-private fun PlayerActionPill(content: @Composable RowScope.() -> Unit) {
+private fun PlayerActionPill(compact: Boolean = false, content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier = Modifier.playerOverlayPill().padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.playerOverlayPill().padding(horizontal = if (compact) 4.dp else 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
     )
@@ -2632,7 +2660,6 @@ private fun PlayerStatusBadges(
     abStartMs: Long?,
     abEndMs: Long?,
     sleepTimerRemainingSec: Int?,
-    playbackRate: Float,
     modifier: Modifier = Modifier
 ) {
     FlowRow(
@@ -2650,9 +2677,6 @@ private fun PlayerStatusBadges(
         }
         if (sleepTimerRemainingSec != null) {
             PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, (sleepTimerRemainingSec + 59) / 60))
-        }
-        if (playbackRate != 1f) {
-            PlayerStatusPill(stringResource(R.string.playback_rate_value, playbackRate))
         }
     }
 }
