@@ -43,6 +43,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1773,6 +1774,13 @@ private fun PlayerGestureScreen(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))))
                 )
             }
+            if (showSpeedPicker && !inPipMode) {
+                Box(
+                    Modifier.fillMaxSize().pointerInput(Unit) {
+                        detectTapGestures { dismissSpeedPicker() }
+                    }
+                )
+            }
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1780,10 +1788,11 @@ private fun PlayerGestureScreen(
             ) {
                 val sideInset = maxWidth * 0.10f
                 val actionInset = sideInset.coerceAtMost(((maxWidth - 320.dp) / 2).coerceAtLeast(0.dp))
+                val overlayVerticalInset = 8.dp
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = overlayVerticalInset),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (showControls) {
@@ -1817,7 +1826,7 @@ private fun PlayerGestureScreen(
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                 )
                                 IconButton(
-                                    modifier = Modifier.size(46.dp),
+                                    modifier = Modifier.size(playerActionButtonSize),
                                     onClick = { overlayInteractionTick++; showSpuDialog = true }
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
@@ -1964,6 +1973,15 @@ private fun PlayerGestureScreen(
                         }
                     }
                 }
+                if (showSpeedPicker && !inPipMode) {
+                    PlaybackSpeedPicker(
+                        playbackRate = state.playbackRate,
+                        onSelect = onSetRate,
+                        onDismiss = ::dismissSpeedPicker,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                            .padding(end = actionInset, bottom = overlayVerticalInset)
+                    )
+                }
             }
 
             if (!inPipMode && !showSpeedPicker && state.isBuffering) {
@@ -2030,17 +2048,6 @@ private fun PlayerGestureScreen(
                 hudState = hudState,
                 showUnlockButton = isLocked && showUnlockButton,
                 onUnlock = { isLocked = false }
-            )
-        }
-
-        if (showSpeedPicker && !inPipMode) {
-            PlaybackSpeedPicker(
-                playbackRate = state.playbackRate,
-                onSelect = { rate ->
-                    onSetRate(rate)
-                    dismissSpeedPicker()
-                },
-                onDismiss = ::dismissSpeedPicker
             )
         }
     }
@@ -2617,7 +2624,7 @@ private fun PlayerActionPill(compact: Boolean = false, content: @Composable RowS
 
 @Composable
 private fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(modifier = Modifier.size(46.dp), onClick = onClick) {
+    IconButton(modifier = Modifier.size(playerActionButtonSize), onClick = onClick) {
         Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
     }
 }
