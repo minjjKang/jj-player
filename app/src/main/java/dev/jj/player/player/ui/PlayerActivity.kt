@@ -74,7 +74,6 @@ import dev.jj.player.ui.icons.ScreenRotation
 import dev.jj.player.ui.icons.SkipNext
 import dev.jj.player.ui.icons.SkipPrevious
 import dev.jj.player.ui.icons.Subtitles
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -104,7 +103,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,7 +119,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -140,16 +137,12 @@ import dev.jj.player.entry.IntentParser
 import dev.jj.player.entry.PlayRequest
 import dev.jj.player.media.FolderPlaylist
 import dev.jj.player.media.HttpPageCache
-import dev.jj.player.media.PlaybackRangeServer
 import dev.jj.player.media.UriResolver
-import dev.jj.player.player.engine.VlcPlayerEngine
 import dev.jj.player.settings.SettingsActivity
-import dev.jj.player.player.engine.ActiveVlcDialog
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.ExoPlayerEngine
 import dev.jj.player.player.engine.ExoSubtitleSupport
-import dev.jj.player.player.engine.PlayerEngine
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
 import dev.jj.player.player.gesture.BrightnessController
@@ -161,7 +154,6 @@ import dev.jj.player.player.gesture.HapticCue
 import dev.jj.player.player.gesture.PlaybackSnapshot
 import dev.jj.player.player.gesture.PrecisionLevel
 import dev.jj.player.player.gesture.SeekBarPrecisionController
-import dev.jj.player.player.gesture.SeekScrubber
 import dev.jj.player.player.gesture.VolumeController
 import dev.jj.player.player.service.PlaybackService
 import dev.jj.player.subtitle.NetworkSubtitleResolver
@@ -190,11 +182,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.jj.player.player.engine.PlaybackVideoLayout
-import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
@@ -232,7 +222,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-            if (engineFlow.value is ExoPlayerEngine) window.decorView.requestUnbufferedDispatch(event)
+            if (engineFlow.value != null) window.decorView.requestUnbufferedDispatch(event)
             pendingControls?.invoke()?.let { overlay ->
                 // The new child needs bounds before this same down event is dispatched.
                 val parent = overlay.parent as View
@@ -322,7 +312,7 @@ class PlayerActivity : ComponentActivity() {
             val initialEngine = if (waitingForPrimary) {
                 kotlinx.coroutines.withTimeoutOrNull(3_000) { engineFlow.filterNotNull().first() }
             } else engineFlow.value
-            if (initialEngine is ExoPlayerEngine) {
+            if (initialEngine != null) {
                 // A slow or unreachable stream must still expose the navigation controls.
                 kotlinx.coroutines.withTimeoutOrNull(3_000) {
                     kotlinx.coroutines.flow.combine(initialEngine.firstFrame, initialEngine.state, engineFlow) { frame, state, engine ->
@@ -353,7 +343,6 @@ class PlayerActivity : ComponentActivity() {
         overlay.setContent {
             val engine = engineFlow.collectAsStateWithLifecycle().value
             val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
-            val activeDialog = engine?.activeDialog?.collectAsStateWithLifecycle()?.value
 
             LaunchedEffect(playerState.fallbackNotice) {
                 val notice = playerState.fallbackNotice ?: return@LaunchedEffect
@@ -363,15 +352,6 @@ class PlayerActivity : ComponentActivity() {
 
             LaunchedEffect(engine, uiAbStartMs, uiAbEndMs) {
                 engine?.setAbRepeat(uiAbStartMs, uiAbEndMs)
-            }
-            if (engine !is ExoPlayerEngine) {
-                LaunchedEffect(engine, playerState.positionMs, uiAbStartMs, uiAbEndMs, playerState.isPlaying) {
-                    val a = uiAbStartMs
-                    val b = uiAbEndMs
-                    if (a != null && b != null && b > a && playerState.isPlaying && playerState.positionMs >= b) {
-                        engine?.seekTo(a, fast = false)
-                    }
-                }
             }
 
             // End of playback behavior
@@ -402,7 +382,6 @@ class PlayerActivity : ComponentActivity() {
                 PlayerGestureScreen(
                     state = playerState,
                     displayTitle = displayTitle,
-                    request = currentRequest,
                     engine = engine,
                     appSettings = currentSettings,
                     inPipMode = uiInPipMode,
@@ -415,7 +394,6 @@ class PlayerActivity : ComponentActivity() {
                     showPipPrompt = uiShowPipPrompt,
                     resumePrompt = uiResumePrompt,
                     preparedSubtitles = uiPreparedSubtitles,
-                    activeDialog = activeDialog,
                     brightnessController = brightnessController,
                     volumeController = volumeController,
                     videoLayout = layout,
@@ -547,9 +525,6 @@ class PlayerActivity : ComponentActivity() {
                     },
                     onDismissError = { engine?.clearError() },
                     onRetryPlayback = { engine?.retryCurrent() },
-                    onSubmitLogin = { u, p, store -> engine?.submitLoginDialog(u, p, store) },
-                    onPostQuestionAction = { which -> engine?.postQuestionDialogAction(which) },
-                    onDismissVlcDialog = { engine?.dismissVlcDialog() }
                 )
             }
         }
@@ -569,7 +544,7 @@ class PlayerActivity : ComponentActivity() {
         if (manualOrientationLock != null) orientationListener?.enable()
         val engine = engineFlow.value
         val layout = attachedLayout
-        if (engine != null && layout != null && (uiResumePrompt == null || engine is ExoPlayerEngine)) {
+        if (engine != null && layout != null) {
             engine.onForeground(layout)
         }
     }
@@ -594,7 +569,7 @@ class PlayerActivity : ComponentActivity() {
         val engine = engineFlow.value
         if (engine != null) {
             persistCurrentState(engine.state.value)
-            if (!isInPictureInPictureMode && (uiResumePrompt == null || engine is ExoPlayerEngine)) {
+            if (!isInPictureInPictureMode) {
                 engine.onBackground(keepAudioPlaying = currentSettings.backgroundPlayback)
             }
         }
@@ -662,9 +637,7 @@ class PlayerActivity : ComponentActivity() {
 
             val explicitStart = fromStart || request.startPositionMs > 0
             val agent = request.httpUserAgent ?: loadedSettings.userAgent.ifBlank { null }
-            var pages = if (request.decoderMode != DecoderMode.HW_DECODE_ONLY && loadedSettings.extraLibVlcOptions.isBlank()) {
-                ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer)?.also { it.warmFirstPage() }
-            } else null
+            var pages = ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer, request.manifestMimeType)?.also { it.warmFirstPage() }
             try {
                 val saved = if (!explicitStart && loadedSettings.rememberPerFileState) {
                     withContext(Dispatchers.IO) { repository.getState(request.uri) }
@@ -674,8 +647,7 @@ class PlayerActivity : ComponentActivity() {
                 val prompt = if (resume && loadedSettings.resumeMode == ResumeMode.ASK) {
                     ResumePrompt(requireNotNull(saved)).also {
                         val previous = engineFlow.value
-                        if (previous is VlcPlayerEngine) PlaybackEngines.release()
-                        else if (previous?.state?.value?.uri != null) previous.stop()
+                        if (previous?.state?.value?.uri != null) previous.stop()
                         uiResumePrompt = it
                         pendingControls?.invoke()
                     }
@@ -754,28 +726,14 @@ class PlayerActivity : ComponentActivity() {
         }
 
         coroutineScope open@{
-            var pendingServer: PlaybackRangeServer? = null
-            // Completion runs after child probes finish, including on cancellation or a superseding intent.
-            coroutineContext.job.invokeOnCompletion { pendingServer?.close() }
             if (currentRequest !== request || isFinishing) return@open
-            val extension = request.uri.lastPathSegment?.substringAfterLast('.')?.lowercase()
-            val exoEligible = request.uri.scheme in setOf("content", "file", "http", "https") &&
-                extension !in setOf("iso", "asf", "wmv", "vob", "ogm", "rm", "rmvb") &&
-                decoderMode != DecoderMode.HW_DECODE_ONLY &&
-                settings.extraLibVlcOptions.isBlank()
             val savedSidecar = saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
-            val deferSubtitles = exoEligible && (request.subtitleUris.isEmpty() ||
+            val deferSubtitles = (request.subtitleUris.isEmpty() ||
                 (startPositionMs > 0L && ExoSubtitleSupport.canHandleAll(request.subtitleUris))) &&
                 (savedSidecar == null || ExoSubtitleSupport.mimeTypeFor(savedSidecar) != null)
             val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
             if (currentRequest !== request || isFinishing) return@open
-            val useExo = exoEligible && ExoSubtitleSupport.canHandleAll(prepared.map { it.playbackUri }) &&
-                listOfNotNull(savedSidecar).plus(request.subtitleUris).none {
-                    it.lastPathSegment?.substringAfterLast('.')?.lowercase() in setOf("sup", "idx", "sub")
-                }
-            if (!useExo) takeCache()?.close()
-            if (!useExo) prompt?.choice?.awaitResume()
-            if (useExo && engineFlow.value == null && ExoPlayerEngine.constructionPending) {
+            if (engineFlow.value == null && ExoPlayerEngine.constructionPending) {
                 // Let the window attach its real surface while the player finishes building.
                 videoLayout().preparePrimary()
                 waitingForPrimary = true
@@ -786,37 +744,19 @@ class PlayerActivity : ComponentActivity() {
                 }
                 if (currentRequest !== request || isFinishing) return@open
             }
-            if (!useExo) withContext(Dispatchers.IO) {
-                if (request.uri.scheme in setOf("http", "https") && request.uri.userInfo == null &&
-                    request.httpReferer.isNullOrBlank() && settings.extraLibVlcOptions.isBlank() &&
-                    extension != null && extension in VlcPlayerEngine.PROGRESSIVE_EXTENSIONS
-                ) {
-                    val agent = request.httpUserAgent?.ifBlank { null } ?: settings.userAgent.ifBlank { null }
-                    val url = try {
-                        URL(request.uri.toString())
-                    } catch (_: java.net.MalformedURLException) {
-                        return@withContext
-                    }
-                    pendingServer = PlaybackRangeServer.open(url, agent, extension)
-                }
-            }
             if (prompt != null) lifecycle.withStarted { }
             if (currentRequest !== request || isFinishing) return@open
-            val start = prompt?.choice?.start(useExo) ?: ResumeChoice.Start(startPositionMs, autoPlay = true)
+            val start = prompt?.choice?.start() ?: ResumeChoice.Start(startPositionMs, autoPlay = true)
             val activeEngine = PlaybackEngines.acquire(
-                applicationContext, settings.toVlcEngineConfig(null, filesDir), useExo
+                applicationContext, settings.toPlaybackEngineConfig(filesDir)
             )
             activeEngine.attachVideoLayout(videoLayout())
-            if (activeEngine is VlcPlayerEngine) {
-                activeEngine.rangeServer = pendingServer
-                pendingServer = null
-            }
             uiPreparedSubtitles = prepared
             val firstSource = prepared.firstOrNull()?.sourceUri ?: request.subtitleUris.firstOrNull().takeIf { deferSubtitles }
             val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
                 firstSource.toString() != saved?.externalSubUri
             val savedSubtitleId = saved?.subtitleTrackId?.takeUnless { newRequestedSubtitle }
-            if (activeEngine is ExoPlayerEngine) activeEngine.primedCache = takeCache()
+            activeEngine.primedCache = takeCache()
             activeEngine.open(
                 uri = request.uri,
                 title = title,
@@ -841,11 +781,11 @@ class PlayerActivity : ComponentActivity() {
                 httpUserAgent = request.httpUserAgent,
                 httpReferer = request.httpReferer,
                 subtitleSourceUris = prepared.map { it.sourceUri },
-                autoPlay = start.autoPlay
+                autoPlay = start.autoPlay,
+                manifestMimeType = request.manifestMimeType
             )
             if (!start.autoPlay) {
-                val preparedEngine = activeEngine as ExoPlayerEngine
-                preparedEngine.holdForResumeChoice()
+                activeEngine.holdForResumeChoice()
                 val resume = requireNotNull(prompt).choice.awaitResume()
                 lifecycle.withStarted { }
                 if (currentRequest !== request || isFinishing) return@open
@@ -854,35 +794,31 @@ class PlayerActivity : ComponentActivity() {
                     openWithSavedState(request, saved, settings, if (resume) startPositionMs else 0L)
                     return@open
                 }
-                preparedEngine.acceptResumeChoice(fromBeginning = !resume)
+                activeEngine.acceptResumeChoice(fromBeginning = !resume)
             }
             openedRequest = request
             if (!serviceBound) {
                 serviceStartPending = true
-                if (activeEngine is ExoPlayerEngine) {
-                    launch {
-                        kotlinx.coroutines.withTimeoutOrNull(1_000) {
-                            kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state) { frame, state ->
-                                frame || state.isPlaying || state.errorMessage != null
-                            }.first { it }
-                        }
-                        if (activeEngine.firstFrame.value) delay(350)
-                        if (currentRequest === request) startPlaybackServiceIfPending()
+                launch {
+                    kotlinx.coroutines.withTimeoutOrNull(1_000) {
+                        kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state) { frame, state ->
+                            frame || state.isPlaying || state.errorMessage != null
+                        }.first { it }
                     }
-                } else startPlaybackServiceIfPending()
-            }
-            if (activeEngine is ExoPlayerEngine) {
-                suspend fun awaitVideo() {
-                    kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state, engineFlow) { frame, state, engine ->
-                        frame || engine !== activeEngine || state.errorMessage != null ||
-                            (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
-                    }.first { it }
+                    if (activeEngine.firstFrame.value) delay(350)
+                    if (currentRequest === request) startPlaybackServiceIfPending()
                 }
-                if (deferSubtitles && (savedSidecar != null || request.subtitleUris.isNotEmpty() || restorePreferencesAfterOpen)) awaitVideo()
-                else kotlinx.coroutines.withTimeoutOrNull(1_500) { awaitVideo() }
-                if (activeEngine.firstFrame.value) delay(250)
-                if (currentRequest !== request || isFinishing) return@open
             }
+            suspend fun awaitVideo() {
+                kotlinx.coroutines.flow.combine(activeEngine.firstFrame, activeEngine.state, engineFlow) { frame, state, engine ->
+                    frame || engine !== activeEngine || state.errorMessage != null ||
+                        (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
+                }.first { it }
+            }
+            if (deferSubtitles && (savedSidecar != null || request.subtitleUris.isNotEmpty() || restorePreferencesAfterOpen)) awaitVideo()
+            else kotlinx.coroutines.withTimeoutOrNull(1_500) { awaitVideo() }
+            if (activeEngine.firstFrame.value) delay(250)
+            if (currentRequest !== request || isFinishing) return@open
             val late = if (restorePreferencesAfterOpen) withContext(Dispatchers.IO) { repository.getState(request.uri) } else null
             if (currentRequest !== request || isFinishing) return@open
             var loadedLateSubtitle = false
@@ -893,10 +829,6 @@ class PlayerActivity : ComponentActivity() {
                     decoderMode
                 }
                 val current = engineFlow.value ?: return@open
-                if (lateDecoder == DecoderMode.HW_DECODE_ONLY && current is ExoPlayerEngine) {
-                    openWithSavedState(request, late, settings, activeEngine.currentPositionMs())
-                    return@open
-                }
                 if (lateDecoder != decoderMode) current.setDecoderMode(lateDecoder)
                 if (late.spuDelayUs != 0L) current.setSubtitleDelayUs(late.spuDelayUs)
                 if (late.audioDelayUs != 0L) current.setAudioDelayUs(late.audioDelayUs)
@@ -947,21 +879,15 @@ class PlayerActivity : ComponentActivity() {
                             SubtitleResolver.matchesLanguage(discovered.first().displayName, settings.subtitleLanguage))
                     if (current.state.value.uri != request.uri) return@open
                     uiPreparedSubtitles = discovered
-                    if (current is ExoPlayerEngine) {
-                        current.openDiscoveredSubtitles(
-                            uris = discovered.map { it.playbackUri },
-                            selectFirst = select,
-                            source = discovered.first().sourceUri,
-                            labels = discovered.map { it.displayName },
-                            sources = discovered.map { it.sourceUri },
-                            preferredSubtitleId = savedSubtitleId?.takeIf { it >= 0 },
-                            fonts = networkFonts
-                        )
-                    } else {
-                        discovered.forEachIndexed { index, subtitle ->
-                            current.addExternalSubtitle(subtitle.playbackUri, select && index == 0, subtitle.sourceUri, subtitle.displayName)
-                        }
-                    }
+                    current.openDiscoveredSubtitles(
+                        uris = discovered.map { it.playbackUri },
+                        selectFirst = select,
+                        source = discovered.first().sourceUri,
+                        labels = discovered.map { it.displayName },
+                        sources = discovered.map { it.sourceUri },
+                        preferredSubtitleId = savedSubtitleId?.takeIf { it >= 0 },
+                        fonts = networkFonts
+                    )
                 }
             }
             if (uiPlaylist == null) {
@@ -1229,8 +1155,7 @@ class PlayerActivity : ComponentActivity() {
 private fun PlayerGestureScreen(
     state: PlayerState,
     displayTitle: String,
-    request: PlayRequest?,
-    engine: PlayerEngine?,
+    engine: ExoPlayerEngine?,
     appSettings: AppSettings,
     inPipMode: Boolean,
     hasPrevious: Boolean,
@@ -1242,7 +1167,6 @@ private fun PlayerGestureScreen(
     showPipPrompt: Boolean,
     resumePrompt: ResumePrompt?,
     preparedSubtitles: List<PreparedSubtitle>,
-    activeDialog: ActiveVlcDialog?,
     brightnessController: BrightnessController,
     volumeController: VolumeController,
     videoLayout: PlaybackVideoLayout,
@@ -1274,9 +1198,6 @@ private fun PlayerGestureScreen(
     onResumeChoice: (Boolean) -> Unit,
     onDismissError: () -> Unit,
     onRetryPlayback: () -> Unit,
-    onSubmitLogin: (String, String, Boolean) -> Unit,
-    onPostQuestionAction: (Int) -> Unit,
-    onDismissVlcDialog: () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1332,142 +1253,22 @@ private fun PlayerGestureScreen(
     val showPauseButton = if (seeking) wasPlayingBeforeScrub else state.isPlaying
     val keepScreenOn = appSettings.keepScreenOn && (state.isPlaying || seeking)
     LaunchedEffect(keepScreenOn) { onKeepScreenOnChanged(keepScreenOn) }
-    val previewUri = if (engine is ExoPlayerEngine || inPipMode || isLocked) null else {
-        ScrubVideoPreview.sourceFor(state, request?.httpReferer, appSettings.extraLibVlcOptions)
-    }
-    val userAgent = request?.httpUserAgent?.takeIf { it.isNotBlank() } ?: appSettings.userAgent.ifBlank { null }
-    val referer = request?.httpReferer
-    val keyframes = remember(engine, state.uri, userAgent, referer) { ScrubKeyframes() }
-    val pageCache = (engine as? VlcPlayerEngine)?.rangeServer?.cache
-    val preview = remember(keyframes, previewUri, pageCache) {
-        previewUri?.let { ScrubVideoPreview(context, it, userAgent, keyframes, pageCache) }
-    }
-    LaunchedEffect(preview, overlayVisible) {
-        if (overlayVisible || preview?.onDevice == true) {
-            preview?.warm(latestState.positionMs)
-        } else {
-            preview?.cool()
-        }
-    }
-    val latestPreview by rememberUpdatedState(preview)
-    val snapEnabled = appSettings.fastScrubPlayback && canJump
-    val latestSnapEnabled by rememberUpdatedState(snapEnabled)
-    val videoTracks = state.videoTracks.filter { it.id >= 0 }
-    val videoTrack = if (videoTracks.size > 1) videoTracks.indexOfFirst { it.isSelected } else 0
-    val hasVideo = state.videoMeta != null || videoTracks.isNotEmpty()
-    val snapTrack by rememberUpdatedState(videoTrack.takeIf { snapEnabled && hasVideo })
-    LaunchedEffect(keyframes, snapEnabled, hasVideo, preview) {
-        val uri = state.uri ?: return@LaunchedEffect
-        if (engine !is ExoPlayerEngine && snapEnabled && hasVideo) {
-            // A warm preview normally publishes the map itself. Also support VLC-only playback.
-            if (preview != null) delay(500)
-            withContext(Dispatchers.IO) { keyframes.loadIfNeeded(context, uri, userAgent, referer) }
-        }
-    }
-    fun nearestKeyframeMs(positionMs: Long): Long? {
-        if (!latestSnapEnabled) return null
-        return if (engine is ExoPlayerEngine) {
-            engine.nearestKeyframeMs(positionMs)
-        } else {
-            snapTrack?.let { keyframes.nearestMs(positionMs, it) }
-        }
-    }
-    val seekScrubber = remember(keyframes) {
-        val uri = state.uri
-        var submittedGeneration: Long? = null
-        var submittedTargetMs = 0L
-        var submittedFast = false
-        var originMs = 0L
-        var activePreview: ScrubVideoPreview? = null
-        fun submitSeek(targetMs: Long, fast: Boolean) {
-            if (engine != null && engine.state.value.uri == uri) {
-                if (activePreview != null && submittedTargetMs == targetMs && submittedFast == fast) return
-                submittedGeneration = engine.previewGeneration()
-                submittedTargetMs = targetMs
-                submittedFast = fast
-                engine.seekTo(targetMs, fast)
-            }
-        }
-        fun isLargeJump(target: Long): Boolean {
-            val video = latestState.videoMeta ?: return false
-            return maxOf(video.width, video.height) >= 1920 && scrubPrecision == PrecisionLevel.NORMAL &&
-                abs(target - originMs) >= 1_000
-        }
-        fun playbackAnchor(target: Long): Long? {
-            if (!isLargeJump(target) || latestState.videoTracks.count { it.id >= 0 } > 1) return null
-            return keyframes.nearestMs(target)?.takeIf { abs(it - target) <= 3_000 }
-        }
-        fun handOffPreview() {
-            val generation = submittedGeneration
-            val targetMs = submittedTargetMs
-            activePreview?.finishWhenReady {
-                val playback = engine?.state?.value
-                generation == null || engine?.previewGeneration() != generation ||
-                    (playback?.isPlaying == true && playback.positionMs - targetMs in 1..2_000L)
-            }
-        }
-        SeekScrubber(
-            scope = scope,
-            decoderReadyCount = { engine?.decoderReadyCount() },
-            pauseForPreview = {
-                activePreview = latestPreview
-                submittedGeneration = null
-                submittedTargetMs = -1L
-                originMs = engine?.currentPositionMs() ?: latestState.positionMs
-                engine?.pauseForSeekPreview()
-            },
-            resumeAfterPreview = {
-                if (engine?.state?.value?.uri == uri) engine?.resumeAfterSeekPreview()
-                handOffPreview()
-                activePreview = null
-            },
-            showIndependentPreview = { target, snapped ->
-                activePreview?.showFrame(target, snapped, scrubPrecision != PrecisionLevel.NORMAL) == true
-            },
-            onPreviewSettled = { target ->
-                if (snapTrack == null) activePreview?.showFrame(target, snapped = false, precise = true)
-            },
-            nearestKeyframeMs = ::nearestKeyframeMs,
-            playbackAnchorMs = ::playbackAnchor,
-            seekSyncFrame = { submitSeek(it, fast = true) },
-            seekExactly = { target ->
-                val anchor = playbackAnchor(target)
-                submitSeek(anchor ?: target, fast = isLargeJump(target))
-            }
-        )
-    }
+    val snapEnabled by rememberUpdatedState(appSettings.fastScrubPlayback && canJump &&
+        (state.videoMeta != null || state.videoTracks.any { it.id >= 0 }))
 
-    fun startSeekPreview(fromBar: Boolean = false) {
+    fun startSeekPreview() {
         wasPlayingBeforeScrub = engine?.state?.value?.isPlaying == true
-        if (engine is ExoPlayerEngine) {
-            engine.beginScrub()
-            return
-        }
-        val video = latestState.videoMeta
-        val uri = latestState.uri
-        val local = engine?.isLocalMedia() == true
-        seekScrubber.onStart(
-            isLocalMedia = local,
-            prepareDuringDrag = local || uri?.scheme in setOf("http", "https", "smb"),
-            prepareFirstTarget = fromBar,
-            highResolution = video == null || maxOf(video.width, video.height).let { it == 0 || it >= 1920 }
-        )
+        engine?.beginScrub()
     }
 
-    fun updateSeekPreview(targetMs: Long): Long = if (engine is ExoPlayerEngine) {
-        engine.scrubTo(targetMs, snapTrack != null)
-    } else seekScrubber.onUpdate(targetMs)
+    fun updateSeekPreview(targetMs: Long): Long = engine?.scrubTo(targetMs, snapEnabled) ?: targetMs
 
     fun revertSeekPreview(targetMs: Long) {
-        if (engine is ExoPlayerEngine) {
-            engine.endScrub(targetMs)
-        } else seekScrubber.onRevert(targetMs)
+        engine?.endScrub(targetMs)
     }
 
     fun finishSeekPreview(targetMs: Long) {
-        if (engine is ExoPlayerEngine) {
-            engine.endScrub(targetMs, snap = snapTrack != null)
-        } else seekScrubber.onCommit(targetMs)
+        engine?.endScrub(targetMs, snap = snapEnabled)
         latestOnSavePlaybackPosition()
     }
 
@@ -1481,7 +1282,7 @@ private fun PlayerGestureScreen(
     var doubleTapChainJob by remember { mutableStateOf<Job?>(null) }
     var longPressJob by remember { mutableStateOf<Job?>(null) }
 
-    val gestureController = remember(seekScrubber) {
+    val gestureController = remember(engine, state.uri) {
         GestureController(
             config = gestureConfig,
             callback = object : GestureCallback {
@@ -1586,13 +1387,13 @@ private fun PlayerGestureScreen(
     DisposableEffect(gestureController, isLocked, inPipMode) {
         onDispose {
             gestureController.onCancel()
-            if (isScrubbing) revertSeekPreview(seekBarStartMs) else seekScrubber.onCancel()
+            if (isScrubbing) revertSeekPreview(seekBarStartMs)
         }
     }
 
     LaunchedEffect(engine, gestureConfig) {
         gestureController.updateConfig(gestureConfig)
-        (engine as? ExoPlayerEngine)?.setSkipPrefetchDeltaMs(gestureConfig.doubleTapSeekMs)
+        engine?.setSkipPrefetchDeltaMs(gestureConfig.doubleTapSeekMs)
     }
 
     LaunchedEffect(isLocked) {
@@ -1613,7 +1414,7 @@ private fun PlayerGestureScreen(
 
     val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
         playbackPanelOpen || showTimeDialog || showSpeedPicker || showPipPrompt ||
-        resumePrompt != null || activeDialog != null || state.errorMessage != null
+        resumePrompt != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
         if (inPipMode) {
@@ -1693,19 +1494,6 @@ private fun PlayerGestureScreen(
             videoLayout.scaleY = zoomScale
             videoLayout.translationX = videoPanX
             videoLayout.translationY = videoPanY
-        }
-
-        if (preview != null) {
-            androidx.compose.runtime.key(preview) {
-                AndroidView(
-                    factory = { preview },
-                    update = { it.aspectMode = state.aspectMode },
-                    modifier = Modifier.fillMaxSize().graphicsLayer(
-                        scaleX = zoomScale, scaleY = zoomScale,
-                        translationX = videoPanX, translationY = videoPanY
-                    )
-                )
-            }
         }
 
         Box(
@@ -1951,7 +1739,7 @@ private fun PlayerGestureScreen(
                                 seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
                                 isScrubbing = true
                                 scrubPrecision = PrecisionLevel.NORMAL
-                                startSeekPreview(fromBar = true)
+                                startSeekPreview()
                                 scrubPositionMs = updateSeekPreview(startTarget)
                             },
                             onScrubMove = { target, precision, precisionChanged ->
@@ -2250,12 +2038,6 @@ private fun PlayerGestureScreen(
         )
     }
 
-    VlcDialogOverlay(
-        activeDialog = activeDialog,
-        onSubmitLogin = onSubmitLogin,
-        onPostQuestionAction = onPostQuestionAction,
-        onDismiss = onDismissVlcDialog
-    )
 }
 
 @Composable
@@ -2267,7 +2049,6 @@ private fun DecoderPickerDialog(
     val descriptions = mapOf(
         DecoderMode.AUTO to stringResource(R.string.decoder_auto_desc),
         DecoderMode.HW_PLUS to stringResource(R.string.decoder_hw_plus_desc),
-        DecoderMode.HW_DECODE_ONLY to stringResource(R.string.decoder_hw_desc),
         DecoderMode.SW to stringResource(R.string.decoder_sw_desc)
     )
     JJAlertDialog(
@@ -2396,103 +2177,6 @@ private fun TrackPickerDialog(
     )
 }
 
-@Composable
-private fun VlcDialogOverlay(
-    activeDialog: ActiveVlcDialog?,
-    onSubmitLogin: (String, String, Boolean) -> Unit,
-    onPostQuestionAction: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    when (activeDialog) {
-        is ActiveVlcDialog.Login -> {
-            var username by remember(activeDialog) { mutableStateOf(activeDialog.defaultUsername) }
-            var password by remember(activeDialog) { mutableStateOf("") }
-            var store by remember(activeDialog) { mutableStateOf(false) }
-
-            JJAlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text(activeDialog.title) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (activeDialog.text.isNotBlank()) {
-                            Text(activeDialog.text, style = MaterialTheme.typography.bodySmall)
-                        }
-                        OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text(stringResource(R.string.username)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = JJShapes.small,
-                            colors = jjOutlinedTextFieldColors()
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text(stringResource(R.string.password)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = JJShapes.small,
-                            colors = jjOutlinedTextFieldColors()
-                        )
-                        if (activeDialog.askStore) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = store, onCheckedChange = { store = it })
-                                Text(stringResource(R.string.remember_credentials))
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    JJPrimaryButton(onClick = { onSubmitLogin(username, password, store) }) {
-                        Text(stringResource(R.string.confirm))
-                    }
-                },
-                dismissButton = {
-                    JJSecondaryButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.cancel))
-                    }
-                }
-            )
-        }
-
-        is ActiveVlcDialog.Question -> {
-            JJAlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text(activeDialog.title) },
-                text = { Text(activeDialog.text) },
-                confirmButton = {
-                    activeDialog.action1Text?.let { label ->
-                        JJPrimaryButton(onClick = { onPostQuestionAction(1) }) { Text(label) }
-                    }
-                    activeDialog.action2Text?.let { label ->
-                        JJSecondaryButton(onClick = { onPostQuestionAction(2) }) { Text(label) }
-                    }
-                },
-                dismissButton = {
-                    JJSecondaryButton(onClick = onDismiss) {
-                        Text(activeDialog.cancelText ?: stringResource(R.string.cancel))
-                    }
-                }
-            )
-        }
-
-        is ActiveVlcDialog.Error -> {
-            JJAlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text(activeDialog.title) },
-                text = { Text(activeDialog.text) },
-                confirmButton = {
-                    JJPrimaryButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.close))
-                    }
-                }
-            )
-        }
-
-        null -> Unit
-    }
-}
 
 @Composable
 private fun BottomSeekBarContainer(

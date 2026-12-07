@@ -9,27 +9,13 @@ plugins {
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-val enableExoPlayerExperiment = providers.gradleProperty("exoPlayerExperiment").orNull == "true"
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         keystorePropertiesFile.inputStream().use(::load)
     }
 }
 
-val vlcModule = "org.videolan.android:libvlc-all:3.7.8"
-val vlcAar = configurations.detachedConfiguration(dependencies.create("$vlcModule@aar"))
-// Prefab's required shared STL also contributes an NDK runtime ahead of dependency AARs.
-// Give the playback engine's own runtime app-source priority during the JNI merge.
-val extractVlcRuntime by tasks.registering(Sync::class) {
-    from(vlcAar.elements.map { zipTree(it.single().asFile) })
-    include("jni/*/libc++_shared.so")
-    into(layout.buildDirectory.dir("generated/vlcRuntime"))
-}
-
-tasks.named("preBuild") { dependsOn(extractVlcRuntime) }
-
 android {
-    sourceSets["main"].jniLibs.srcDir(extractVlcRuntime.map { it.destinationDir.resolve("jni") })
     namespace = "dev.jj.player"
     compileSdk = 36
     ndkVersion = "27.2.12479018"
@@ -45,8 +31,6 @@ android {
         externalNativeBuild {
             cmake { arguments += "-DANDROID_STL=c++_shared" }
         }
-        buildConfigField("boolean", "EXOPLAYER_EXPERIMENT", "false")
-        manifestPlaceholders["appLabel"] = "@string/app_name"
         applicationId = "dev.jj.player"
         minSdk = 26
         targetSdk = 36
@@ -86,11 +70,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (enableExoPlayerExperiment) {
-                applicationIdSuffix = ".exoexperiment"
-                buildConfigField("boolean", "EXOPLAYER_EXPERIMENT", "true")
-                manifestPlaceholders["appLabel"] = "@string/exo_experiment_app_name"
-            }
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
@@ -110,7 +89,10 @@ android {
     }
 
     packaging {
-        jniLibs { pickFirsts += "lib/*/libc++_shared.so" }
+        jniLibs {
+            pickFirsts += "lib/*/libc++_shared.so"
+            pickFirsts += "lib/*/libass.so"
+        }
         dex { useLegacyPackaging = false }
     }
 
@@ -131,11 +113,13 @@ kotlin {
 }
 
 dependencies {
-    implementation(vlcModule)
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0")
     implementation("io.github.peerless2012:ass:0.5.1")
     val media3Version = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
 
     implementation(platform("androidx.compose:compose-bom:2025.05.00"))

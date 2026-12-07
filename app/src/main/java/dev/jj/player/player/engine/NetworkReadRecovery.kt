@@ -53,26 +53,6 @@ internal class NetworkReadRecovery {
     companion object {
         const val MAX_ATTEMPTS = 3
 
-        fun shouldReconnectOnEnd(
-            isNetwork: Boolean,
-            recentHttpSampleFailure: Boolean,
-            interruptedReopen: Boolean,
-            positionMs: Long,
-            durationMs: Long
-        ): Boolean {
-            val prematureEof = durationMs > 10_000L && positionMs > 0L && durationMs - positionMs > 5_000L
-            return isNetwork && (recentHttpSampleFailure || interruptedReopen || prematureEof)
-        }
-
-        fun shouldReconnectAfterStartupFailure(
-            isHttp: Boolean,
-            host: String?,
-            hasPlayed: Boolean,
-            durationMs: Long,
-            interactivePromptShown: Boolean
-        ): Boolean = isHttp && !hasPlayed && durationMs == 0L &&
-            !interactivePromptShown && isLoopbackHost(host)
-
         fun isLoopbackHost(host: String?): Boolean {
             if (host.equals("localhost", ignoreCase = true) || host == "::1" || host == "[::1]") {
                 return true

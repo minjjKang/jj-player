@@ -25,7 +25,6 @@ import dev.jj.player.data.EndBehavior
 import dev.jj.player.data.ResumeMode
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
-import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.media.trackLanguages
 import dev.jj.player.player.gesture.SwipeSeekRatio
 import dev.jj.player.ui.theme.JJAlertDialog
@@ -38,9 +37,6 @@ import java.util.Locale
 
 internal enum class ActiveChoiceDialog {
     DECODER_MODE,
-    DEBLOCKING,
-    DAV1D_THREADS,
-    VIDEO_OUTPUT,
     MAX_BOOST,
     SWIPE_SEEK_RATIO,
     DOUBLE_TAP_SEC,
@@ -58,12 +54,10 @@ internal enum class ActiveChoiceDialog {
     END_BEHAVIOR,
     ASPECT_MODE,
     AUTO_HIDE_SEC,
-    NETWORK_CACHING
 }
 
 internal enum class ActiveTextDialog {
     USER_AGENT,
-    EXTRA_VLC_OPTIONS
 }
 
 @Composable
@@ -93,36 +87,6 @@ internal fun SettingsDialogs(
             options = DecoderMode.entries.map { it.name to it.label },
             selected = settings.defaultDecoderMode,
             onSelect = { v -> onUpdate { it.copy(defaultDecoderMode = v) } },
-            onDismiss = onDismissChoice
-        )
-
-        ActiveChoiceDialog.DEBLOCKING -> SingleChoiceDialog(
-            title = "디블로킹 필터 생략",
-            options = listOf(
-                "0" to "0 — 모두 적용 (기본)",
-                "1" to "1 — 비참조 프레임 생략",
-                "2" to "2 — 양방향 프레임 생략",
-                "3" to "3 — 비키프레임 생략",
-                "4" to "4 — 모두 생략 (최고 속도)"
-            ),
-            selected = settings.deblockingLevel.toString(),
-            onSelect = { v -> onUpdate { it.copy(deblockingLevel = v.toIntOrNull() ?: 0) } },
-            onDismiss = onDismissChoice
-        )
-
-        ActiveChoiceDialog.DAV1D_THREADS -> SingleChoiceDialog(
-            title = stringResource(R.string.dav1d_threads),
-            options = (0..16).map { it.toString() to dav1dThreadLabel(it) },
-            selected = settings.dav1dThreads.toString(),
-            onSelect = { value -> onUpdate { it.copy(dav1dThreads = value.toIntOrNull() ?: 0) } },
-            onDismiss = onDismissChoice
-        )
-
-        ActiveChoiceDialog.VIDEO_OUTPUT -> SingleChoiceDialog(
-            title = "비디오 출력 방식",
-            options = VideoOutputMode.entries.map { it.name to it.label },
-            selected = settings.videoOutputMode,
-            onSelect = { v -> onUpdate { it.copy(videoOutputMode = v) } },
             onDismiss = onDismissChoice
         )
 
@@ -272,14 +236,6 @@ internal fun SettingsDialogs(
             onDismiss = onDismissChoice
         )
 
-        ActiveChoiceDialog.NETWORK_CACHING -> SingleChoiceDialog(
-            title = "네트워크 캐싱",
-            options = listOf(500, 1000, 1500, 3000, 5000).map { it.toString() to "${it}ms" },
-            selected = settings.networkCachingMs.toString(),
-            onSelect = { v -> onUpdate { it.copy(networkCachingMs = v.toIntOrNull() ?: 1500) } },
-            onDismiss = onDismissChoice
-        )
-
         null -> Unit
     }
 
@@ -289,14 +245,6 @@ internal fun SettingsDialogs(
             initialValue = settings.userAgent,
             placeholder = "비워두면 기본값 사용",
             onSave = { v -> onUpdate { it.copy(userAgent = v.trim()) } },
-            onDismiss = onDismissText
-        )
-
-        ActiveTextDialog.EXTRA_VLC_OPTIONS -> TextInputDialog(
-            title = "추가 libVLC 옵션",
-            initialValue = settings.extraLibVlcOptions,
-            placeholder = "예: --rtsp-tcp",
-            onSave = { v -> onUpdate { it.copy(extraLibVlcOptions = v.trim()) } },
             onDismiss = onDismissText
         )
 

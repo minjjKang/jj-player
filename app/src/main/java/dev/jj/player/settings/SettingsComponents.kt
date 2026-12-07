@@ -163,10 +163,3 @@ internal fun ClickableSettingRow(title: String, summary: String, onClick: (() ->
     }
     JJHorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
-
-@Composable
-internal fun dav1dThreadLabel(count: Int): String = if (count == 0) {
-    stringResource(R.string.dav1d_threads_auto)
-} else {
-    stringResource(R.string.dav1d_threads_count, count)
-}

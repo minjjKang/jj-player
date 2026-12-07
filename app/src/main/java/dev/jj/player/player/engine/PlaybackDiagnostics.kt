@@ -1,5 +1,11 @@
 package dev.jj.player.player.engine
 
+data class ActiveVideoModules(
+    val decoder: String? = null,
+    val output: String? = null,
+    val decodedBitDepth: Int? = null
+)
+
 data class VideoFrameCounts(val decoded: Int, val displayed: Int, val lost: Int) {
     val lossPercent: Double?
         get() {

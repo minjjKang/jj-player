@@ -1,11 +1,9 @@
 package dev.jj.player.data
 
 import dev.jj.player.player.engine.AspectMode
-import dev.jj.player.player.engine.DEFAULT_NETWORK_CACHING_MS
 import dev.jj.player.player.engine.DecoderMode
 import dev.jj.player.player.engine.OrientationMode
-import dev.jj.player.player.engine.VideoOutputMode
-import dev.jj.player.player.engine.VlcEngineConfig
+import dev.jj.player.player.engine.PlaybackEngineConfig
 import dev.jj.player.player.gesture.GestureConfig
 import dev.jj.player.player.gesture.SwipeSeekRatio
 import kotlinx.serialization.Serializable
@@ -37,10 +35,6 @@ data class AppSettings(
     val defaultDecoderMode: String = DecoderMode.AUTO.name,
     val rememberPerFileState: Boolean = true,
     val autoSwFallback: Boolean = true,
-    val deblockingLevel: Int = 0, // 0..4
-    val frameSkip: Boolean = false,
-    val dav1dThreads: Int = 0,
-    val videoOutputMode: String = VideoOutputMode.AUTO.name,
 
     val audioLanguage: String = "",
     val subtitleLanguage: String = "",
@@ -48,7 +42,6 @@ data class AppSettings(
     // Audio
     val enableVolumeBoost: Boolean = true,
     val maxBoostPercent: Int = 200, // 100..200
-    val audioTimeStretch: Boolean = true,
 
     // Gesture
     val enableSwipeSeek: Boolean = true,
@@ -68,7 +61,7 @@ data class AppSettings(
     val autoLoadSubtitles: Boolean = true,
     val fallbackEncoding: String = "MS949",
     val preferredSmiClass: String = "KRCC",
-    val subtitleRelFontSize: Int = 16, // 10..32 (smaller = larger in VLC freetype-rel-fontsize)
+    val subtitleRelFontSize: Int = 16, // 10..32 (smaller = larger)
     val subtitleColor: Int = 0xffffff,
     val subtitleFontKey: String = "",
     val subtitleFontFamily: String = "",
@@ -89,19 +82,13 @@ data class AppSettings(
     val useCutoutArea: Boolean = true,
 
     // Network & Advanced
-    val networkCachingMs: Int = DEFAULT_NETWORK_CACHING_MS, // 200..10000
     val userAgent: String = "",
-    val extraLibVlcOptions: String = "",
-    val verboseLogs: Boolean = false,
 
     // Appearance
     val appTheme: AppThemeMode = AppThemeMode.DARK
 ) {
     fun sanitized(): AppSettings = copy(
         defaultDecoderMode = DecoderMode.fromNameOrDefault(defaultDecoderMode).name,
-        deblockingLevel = deblockingLevel.coerceIn(0, 4),
-        dav1dThreads = dav1dThreads.takeIf { it in 0..16 } ?: 0,
-        videoOutputMode = VideoOutputMode.fromNameOrDefault(videoOutputMode).name,
         maxBoostPercent = maxBoostPercent.coerceIn(100, 200),
         doubleTapSeekSeconds = doubleTapSeekSeconds.coerceIn(5, 60),
         longPressSpeed = longPressSpeed.coerceIn(1.25f, 3.0f),
@@ -116,7 +103,6 @@ data class AppSettings(
             .firstOrNull { it.name == defaultOrientationMode }?.name
             ?: OrientationMode.SENSOR.name,
         overlayAutoHideSeconds = overlayAutoHideSeconds.coerceIn(1, 10),
-        networkCachingMs = networkCachingMs.coerceIn(200, 10_000)
     )
 
     fun toGestureConfig(): GestureConfig {
@@ -138,28 +124,19 @@ data class AppSettings(
         )
     }
 
-    fun toVlcEngineConfig(keystorePath: String?, filesDir: java.io.File): VlcEngineConfig {
+    fun toPlaybackEngineConfig(filesDir: java.io.File): PlaybackEngineConfig {
         val clean = sanitized()
-        return VlcEngineConfig(
-            networkCachingMs = clean.networkCachingMs,
+        return PlaybackEngineConfig(
+            autoSwFallback = clean.autoSwFallback,
             audioLanguage = clean.audioLanguage,
             subtitleLanguage = clean.subtitleLanguage,
-            timeStretch = clean.audioTimeStretch,
-            verboseLogs = clean.verboseLogs,
-            keystorePath = keystorePath,
-            deblockingLevel = clean.deblockingLevel,
-            frameSkip = clean.frameSkip,
-            dav1dThreads = clean.dav1dThreads,
-            videoOutputMode = VideoOutputMode.fromNameOrDefault(clean.videoOutputMode),
             subtitleColor = clean.subtitleColor,
             subtitleFontDirectory = dev.jj.player.subtitle.SubtitleFont.file(filesDir, clean.subtitleFontKey)?.parent,
-            subtitleEncoding = clean.fallbackEncoding,
             subtitleRelFontSize = clean.subtitleRelFontSize,
             subtitleBold = clean.subtitleBold,
             subtitleOutlineThickness = clean.subtitleOutlineThickness,
             subtitleBackgroundOpacity = clean.subtitleBackgroundOpacity,
             userAgent = clean.userAgent,
-            extraOptions = clean.extraLibVlcOptions
         )
     }
 }

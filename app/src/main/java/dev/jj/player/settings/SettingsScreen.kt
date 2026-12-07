@@ -180,12 +180,9 @@ internal fun SettingsScreen(
                 importFont.launch(arrayOf("*/*"))
             }
             SettingsCategory.PLAYBACK -> PlaybackSettingsContent(settings, onUpdate, onChoice)
-            SettingsCategory.NETWORK -> NetworkSettingsContent(settings, onChoice, onText)
+            SettingsCategory.NETWORK -> NetworkSettingsContent(settings, onText)
             SettingsCategory.ADVANCED -> AdvancedSettingsContent(
-                settings = settings,
                 hasStoragePermission = hasStoragePermission,
-                onUpdate = onUpdate,
-                onText = onText,
                 onOpenCrashLog = {
                     scope.launch {
                         crashLogText = withContext(Dispatchers.IO) {

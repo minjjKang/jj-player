@@ -5,7 +5,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
-import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.player.gesture.SwipeSeekRatio
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,10 +46,8 @@ class SettingsRepositoryTest {
         repo.update {
             it.copy(
                 defaultDecoderMode = DecoderMode.HW_PLUS.name,
-                deblockingLevel = 99,
                 maxBoostPercent = 250,
                 doubleTapSeekSeconds = 15,
-                videoOutputMode = VideoOutputMode.OPENGL.name,
                 resumeMode = ResumeMode.ALWAYS,
                 appTheme = AppThemeMode.LIGHT,
                 userAgent = "JJPlayerTest/1.0"
@@ -59,7 +56,6 @@ class SettingsRepositoryTest {
 
         val current = repo.current()
         assertEquals(DecoderMode.HW_PLUS.name, current.defaultDecoderMode)
-        assertEquals(4, current.deblockingLevel)
         assertEquals(200, current.maxBoostPercent)
         assertEquals(15, current.doubleTapSeekSeconds)
         assertEquals(ResumeMode.ALWAYS, current.resumeMode)
@@ -81,9 +77,10 @@ class SettingsRepositoryTest {
         repo.update { it.copy(appTheme = AppThemeMode.SYSTEM) }
         // Old JSON missing newer fields or containing removed AspectMode values still decodes safely
         val legacyImport = repo.importJson(
-            """{"defaultAspectMode":"RATIO_16_9","seekRangeSeconds":180,"userAgent":"LegacyUA","localSeekPreview":false}"""
+            """{"defaultAspectMode":"RATIO_16_9","seekRangeSeconds":180,"userAgent":"LegacyUA","localSeekPreview":false,"deblockingLevel":3,"extraLibVlcOptions":"--verbose","videoOutputMode":"OPENGL","defaultDecoderMode":"HW_DECODE_ONLY"}"""
         )
         assertTrue(legacyImport.isSuccess)
+        assertEquals(DecoderMode.HW_PLUS.name, repo.current().defaultDecoderMode)
         assertEquals(AspectMode.FIT.name, repo.current().defaultAspectMode)
         assertFalse(repo.exportJson().contains("seekRangeSeconds"))
         assertEquals("LegacyUA", repo.current().userAgent)

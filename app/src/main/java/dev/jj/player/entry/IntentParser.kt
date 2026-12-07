@@ -16,18 +16,21 @@ data class PlayRequest(
     val playlistTitles: List<String> = emptyList(),
     val returnResult: Boolean = false,
     val httpUserAgent: String? = null,
-    val httpReferer: String? = null
+    val httpReferer: String? = null,
+    val manifestMimeType: String? = null
 )
 
 object IntentParser {
 
-    private val streamSchemes = setOf("http", "https", "rtsp", "rtmp", "mms", "smb", "ftp", "sftp")
-    private val urlRegex = Regex("""(?:https?|rtsp|rtmp|mms|smb|ftp|sftp)://\S+""", RegexOption.IGNORE_CASE)
+    private val streamSchemes = setOf("http", "https", "rtsp")
+    private val urlRegex = Regex("""(?:https?|rtsp)://\S+""", RegexOption.IGNORE_CASE)
 
     fun parse(intent: Intent?): PlayRequest? {
         if (intent == null) return null
 
         val uri = extractUri(intent) ?: return null
+        val scheme = uri.scheme?.lowercase()
+        if (scheme !in streamSchemes && scheme != "content" && scheme != "file") return null
         val title = intent.getStringExtra("title")?.takeIf { it.isNotBlank() }
         val startPositionMs = extractStartPosition(intent)
         val decoderMode = if (intent.hasExtra("decode_mode")) {
@@ -51,7 +54,10 @@ object IntentParser {
             playlistTitles = playlistTitles,
             returnResult = returnResult,
             httpUserAgent = userAgent,
-            httpReferer = referer
+            httpReferer = referer,
+            manifestMimeType = intent.type?.lowercase()?.takeIf {
+                it in setOf("application/dash+xml", "application/x-mpegurl", "application/vnd.apple.mpegurl")
+            }
         )
     }
 

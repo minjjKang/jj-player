@@ -3,6 +3,7 @@ package dev.jj.player.player.engine
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.AudioProcessor.StreamMetadata
@@ -23,6 +24,56 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ExoPlayerFeaturesTest {
+    @Test
+    fun softwareRecoveryOnlyRunsOnceForHardwareCapableModes() {
+        assertTrue(PlaybackRecovery.canSwitchToSoftware(true, DecoderMode.HW_PLUS, false))
+        assertTrue(PlaybackRecovery.canSwitchToSoftware(true, DecoderMode.AUTO, false))
+        assertFalse(PlaybackRecovery.canSwitchToSoftware(false, DecoderMode.AUTO, false))
+        assertFalse(PlaybackRecovery.canSwitchToSoftware(true, DecoderMode.SW, false))
+        assertFalse(PlaybackRecovery.canSwitchToSoftware(true, DecoderMode.HW_PLUS, true))
+        assertTrue(PlaybackRecovery.isDecoderError(PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertFalse(PlaybackRecovery.isDecoderError(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED))
+    }
+
+    @Test
+    fun onlyTransientNetworkFailuresReconnect() {
+        fun error(code: Int) = PlaybackException("test", null, code)
+        assertTrue(PlaybackRecovery.isTransientIo(error(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)))
+        assertTrue(PlaybackRecovery.isTransientIo(error(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)))
+        assertFalse(PlaybackRecovery.isTransientIo(error(PlaybackException.ERROR_CODE_IO_NO_PERMISSION)))
+        assertFalse(PlaybackRecovery.isTransientIo(error(PlaybackException.ERROR_CODE_DECODING_FAILED)))
+    }
+
+    @Test
+    fun decoderModeReadsLegacySettingsAndMxIntents() {
+        assertEquals(DecoderMode.HW_PLUS, DecoderMode.fromNameOrDefault("HW_DECODE_ONLY"))
+        assertEquals(DecoderMode.HW_PLUS, DecoderMode.fromMxDecodeMode(1))
+        assertEquals(DecoderMode.HW_PLUS, DecoderMode.fromMxDecodeMode(4))
+        assertEquals(DecoderMode.SW, DecoderMode.fromMxDecodeMode(2))
+        assertNull(DecoderMode.fromMxDecodeMode(99))
+    }
+
+    @Test
+    fun mixedExternalSubtitlesKeepTheSupportedSourceAndNotify() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val engine = ExoPlayerEngine(context, PlaybackEngineConfig())
+        val video = Uri.parse("file:///movie.mkv")
+        val text = Uri.parse("file:///movie.ass")
+        val image = Uri.parse("file:///movie.sup")
+        try {
+            engine.open(video, "movie", subtitleUris = listOf(image, text), autoPlay = false)
+            assertEquals(video, engine.state.value.uri)
+            assertEquals(text, engine.state.value.externalSubtitleUri)
+            assertEquals(context.getString(dev.jj.player.R.string.unsupported_subtitles), engine.state.value.fallbackNotice)
+            engine.clearFallbackNotice()
+            engine.openDiscoveredSubtitles(listOf(image), true, image)
+            assertEquals(text, engine.state.value.externalSubtitleUri)
+            assertEquals(context.getString(dev.jj.player.R.string.unsupported_subtitles), engine.state.value.fallbackNotice)
+        } finally {
+            engine.release()
+        }
+    }
+
     @Test
     fun subtitleSupportDetectsTextSidecarsAndRejectsImageSidecars() {
         assertEquals(MimeTypes.TEXT_SSA, ExoSubtitleSupport.mimeTypeFor(Uri.parse("file:///cache/abc123.ass")))

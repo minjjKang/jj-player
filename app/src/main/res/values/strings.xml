@@ -1,14 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="exo_experiment_limitation">이 기능은 VLC 재생에서 사용할 수 있습니다.</string>
-    <string name="exo_experiment_app_name">JJ Player (ExoPlayer 실험)</string>
     <string name="app_name">JJ Player</string>
     <string name="poc_header">JJ Player</string>
     <string name="settings_title">설정</string>
     <string name="settings_category_decoder">디코더</string>
-    <string name="settings_category_decoder_summary">기본 디코더, 출력 방식, 코덱 지원 현황</string>
+    <string name="settings_category_decoder_summary">기본 디코더, 코덱 지원 현황</string>
     <string name="settings_category_audio">오디오</string>
-    <string name="settings_category_audio_summary">선호 언어, 볼륨 부스트, 음정 유지</string>
+    <string name="settings_category_audio_summary">선호 언어, 볼륨 부스트</string>
     <string name="settings_category_gesture">제스처</string>
     <string name="settings_category_gesture_summary">스와이프 탐색, 밝기·볼륨, 더블탭·배속</string>
     <string name="settings_category_subtitle">자막</string>
@@ -16,9 +14,9 @@
     <string name="settings_category_playback">재생</string>
     <string name="settings_category_playback_summary">이어보기, 백그라운드·PiP, 화면비·오버레이</string>
     <string name="settings_category_network">네트워크</string>
-    <string name="settings_category_network_summary">네트워크 캐싱, HTTP User-Agent</string>
+    <string name="settings_category_network_summary">HTTP User-Agent</string>
     <string name="settings_category_advanced">고급</string>
-    <string name="settings_category_advanced_summary">libVLC 옵션, 로그, 권한, 백업 및 초기화</string>
+    <string name="settings_category_advanced_summary">로그, 권한, 백업 및 초기화</string>
     <string name="settings_category_about">정보</string>
     <string name="settings_category_about_summary">앱 버전 및 미디어 엔진 정보</string>
     <string name="swipe_seek">좌우 스와이프 탐색</string>
@@ -66,7 +64,6 @@
     <string name="decoder_select_title">디코더 선택</string>
     <string name="decoder_auto_desc">HW+ 우선 시도 후 실패 시 SW 자동 전환</string>
     <string name="decoder_hw_plus_desc">MediaCodec Direct Rendering (HDR10/고효율)</string>
-    <string name="decoder_hw_desc">MediaCodec 디코딩만 (:no-mediacodec-dr)</string>
     <string name="decoder_sw_desc">CPU 멀티코어 소프트웨어 디코딩</string>
     <string name="resume_dialog_title">이어서 보시겠습니까?</string>
     <string name="resume_from_position">이어서 보기</string>
@@ -104,15 +101,10 @@
     <string name="screenshot_failed_toast">스크린샷 저장에 실패했습니다</string>
     <string name="sleep_timer_ended_toast">수면 타이머로 재생을 일시정지했습니다</string>
     <string name="no_tracks">사용 가능한 트랙이 없습니다</string>
-    <string name="username">사용자 이름</string>
-    <string name="password">비밀번호</string>
-    <string name="remember_credentials">자격 증명 기억</string>
     <string name="invalid_url_toast">올바른 URL을 입력하세요</string>
     <string name="invalid_intent_toast">재생할 수 있는 영상 경로가 없습니다</string>
     <string name="playback_error_title">재생 오류</string>
     <string name="network_playback_reconnecting">네트워크 재연결 중… (%1$d/%2$d)</string>
-    <string name="network_playback_read_error">네트워크 영상 데이터를 읽을 수 없습니다. 다시 시도해 주세요.</string>
-    <string name="loopback_playback_read_error">영상을 제공하는 앱에서 데이터를 읽을 수 없습니다. 원래 앱에서 영상을 다시 열어 주세요.</string>
     <string name="crash_log_title">로컬 크래시 로그</string>
     <string name="crash_log_empty">저장된 크래시 로그가 없습니다.</string>
     <string name="crash_log_dialog_title">로컬 크래시 로그</string>
@@ -120,12 +112,6 @@
     <string name="crash_log_cleared_toast">크래시 로그를 삭제했습니다</string>
     <string name="crash_log_exported_toast">크래시 로그를 파일로 내보냈습니다</string>
     <string name="export_log">내보내기</string>
-    <string name="avcodec_frame_skip">프레임 스킵 (avcodec)</string>
-    <string name="avcodec_frame_skip_summary">avcodec에서 비키프레임 건너뛰기 (다음 재생부터 적용)</string>
-    <string name="dav1d_threads">AV1 소프트웨어 디코딩 스레드 (dav1d)</string>
-    <string name="dav1d_threads_summary">%1$s · 다음 재생부터 적용</string>
-    <string name="dav1d_threads_auto">자동</string>
-    <string name="dav1d_threads_count">%1$d개 스레드</string>
     <string name="diagnostics_unavailable">확인 불가</string>
     <string name="diagnostics_requested_decoder">요청 모드: %1$s</string>
     <string name="diagnostics_active_decoder">활성 디코더: %1$s</string>
@@ -134,11 +120,11 @@
     <string name="diagnostics_bit_depth">디코더 출력 비트 심도: %1$s</string>
     <string name="diagnostics_source_fps">원본 FPS: %1$s</string>
     <string name="diagnostics_displayed_fps">구간 출력 FPS: %1$s</string>
-    <string name="diagnostics_decode_rate">VLC 디코딩 카운터/초: %1$s</string>
-    <string name="diagnostics_frame_counts">VLC 누적 카운터 (디코딩 / 출력 / 손실): %1$d / %2$d / %3$d</string>
-    <string name="diagnostics_frame_counts_missing">VLC 누적 카운터 (디코딩 / 출력 / 손실): %1$s</string>
+    <string name="diagnostics_decode_rate">디코딩 카운터/초: %1$s</string>
+    <string name="diagnostics_frame_counts">누적 카운터 (디코딩 / 출력 / 손실): %1$d / %2$d / %3$d</string>
+    <string name="diagnostics_frame_counts_missing">누적 카운터 (디코딩 / 출력 / 손실): %1$s</string>
     <string name="diagnostics_percent">%1$.1f%%</string>
-    <string name="diagnostics_loss">VLC 출력 손실률: %1$s</string>
+    <string name="diagnostics_loss">출력 손실률: %1$s</string>
     <string name="diagnostics_cpu">앱 CPU (코어 1개 = 100%%): %1$s</string>
     <string name="diagnostics_thermal">Android Thermal Status: %1$s</string>
     <string name="diagnostics_sustained_loss">출력 프레임 손실이 지속됩니다.</string>
@@ -172,4 +158,10 @@
     <string name="playback_rate_value">%1$sx</string>
     <string name="playback_speed_current">재생 속도 %1$s</string>
     <string name="buffering">버퍼링 중</string>
+    <string name="media_engine_description">Media3 ExoPlayer 1.11.1 · FFmpeg (NextLib) · libass</string>
+    <string name="decoder_sw_recovery">HW 디코더 실패 → SW로 전환됨</string>
+    <string name="unsupported_audio">이 오디오 트랙을 재생할 수 없습니다.</string>
+    <string name="unsupported_video">이 영상의 비디오 형식을 디코딩할 수 없습니다.</string>
+    <string name="unsupported_subtitles">지원하지 않는 외부 자막을 건너뛰었습니다.</string>
+    <string name="playback_failure">재생 중 오류가 발생했습니다 (%1$s).</string>
 </resources>

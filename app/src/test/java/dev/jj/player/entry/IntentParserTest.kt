@@ -16,6 +16,12 @@ import org.robolectric.annotation.Config
 class IntentParserTest {
 
     @Test
+    fun `keeps DASH MIME for extensionless HTTP manifests`() {
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("https://example.com/live"), "application/dash+xml")
+        assertEquals("application/dash+xml", IntentParser.parse(intent)?.manifestMimeType)
+    }
+
+    @Test
     fun `parses VIEW intent with MX extras`() {
         val videoUri = Uri.parse("content://media/external/video/media/42")
         val subUri = Uri.parse("content://media/external/file/99")
@@ -49,8 +55,8 @@ class IntentParserTest {
     }
 
     @Test
-    fun `parses VIEW intent with VLC long position and from_start override`() {
-        val videoUri = Uri.parse("smb://nas.local/movies/test.mkv")
+    fun `parses VIEW intent with long position and from_start override`() {
+        val videoUri = Uri.parse("rtsp://nas.local/movies/test.mkv")
         val intent = Intent(Intent.ACTION_VIEW, videoUri).apply {
             putExtra("position", 90_000L)
             putExtra("from_start", true)

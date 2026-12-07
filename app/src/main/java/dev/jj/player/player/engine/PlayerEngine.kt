@@ -5,9 +5,6 @@ import kotlinx.coroutines.flow.StateFlow
 
 interface PlayerEngine {
     val state: StateFlow<PlayerState>
-    val activeDialog: StateFlow<ActiveVlcDialog?>
-    fun decoderReadyCount(): Long?
-    fun previewGeneration(): Long? = null
     fun currentPositionMs(): Long
 
     fun attachVideoLayout(layout: PlaybackVideoLayout)
@@ -33,20 +30,17 @@ interface PlayerEngine {
         httpUserAgent: String? = null,
         httpReferer: String? = null,
         subtitleSourceUris: List<Uri> = emptyList(),
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        manifestMimeType: String? = null
     )
 
     fun play()
     fun pause()
     fun stop()
     fun togglePlayPause()
-    /** Returns whether playback should resume after this gesture. */
-    fun pauseForSeekPreview(): Boolean
-    fun resumeAfterSeekPreview()
 
     fun seekTo(positionMs: Long, fast: Boolean = false)
-    fun nearestKeyframeMs(positionMs: Long): Long? = null
-    fun setAbRepeat(startMs: Long?, endMs: Long?) = Unit
+    fun setAbRepeat(startMs: Long?, endMs: Long?)
     fun seekBy(deltaMs: Long)
     fun stepNextFrameApprox()
 
@@ -55,7 +49,6 @@ interface PlayerEngine {
     fun setRate(rate: Float)
     fun setSoftwareVolume(percent: Int)
     fun getSoftwareVolume(): Int
-    fun isLocalMedia(): Boolean
 
     fun selectAudioTrack(trackId: Int)
     fun selectSubtitleTrack(trackId: Int)
@@ -66,11 +59,7 @@ interface PlayerEngine {
 
     fun clearError()
     fun clearFallbackNotice()
+
     fun retryCurrent()
-
-    fun submitLoginDialog(username: String, password: String, store: Boolean)
-    fun postQuestionDialogAction(which: Int)
-    fun dismissVlcDialog()
-
     fun release()
 }

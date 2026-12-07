@@ -1,7 +1,6 @@
 package dev.jj.player.subtitle
 
 // Only convert conventional SubRip when a custom font needs the ASS renderer.
-// Unrecognized layouts remain in their original format for libVLC to interpret.
 internal object SrtCues {
     private val timing = Regex("""(\d{1,4}):([0-5]\d):([0-5]\d)[,.](\d{3})\s+-->\s+(\d{1,4}):([0-5]\d):([0-5]\d)[,.](\d{3})""")
 

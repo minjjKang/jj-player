@@ -25,8 +25,7 @@ internal class DecoderWarmup {
             val filtered = when (modeProvider()) {
                 DecoderMode.AUTO -> codecs
                 DecoderMode.HW_PLUS -> codecs.filter { it.hardwareAccelerated }
-                DecoderMode.SW -> codecs.filter { it.softwareOnly || !it.hardwareAccelerated }
-                DecoderMode.HW_DECODE_ONLY -> codecs
+                DecoderMode.SW -> codecs.filter { !it.hardwareAccelerated }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !secure && !tunneling) {
                 filtered.sortedByDescending {

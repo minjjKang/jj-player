@@ -5,10 +5,8 @@
 # Application entry point
 -keep class dev.jj.player.JJApp { *; }
 
-# libVLC JNI classes and native callbacks
--keep class org.videolan.libvlc.** { *; }
--keepclassmembers class org.videolan.libvlc.** { *; }
--dontwarn org.videolan.libvlc.**
+# NextLib FFmpeg JNI entry points
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.** { *; }
 
 # Kotlinx Serialization (AppSettings, enums, generated serializers)
 -dontnote kotlinx.serialization.AnnotationsKt

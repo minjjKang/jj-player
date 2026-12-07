@@ -21,7 +21,6 @@ import dev.jj.player.R
 import dev.jj.player.data.AppSettings
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
-import dev.jj.player.player.engine.VideoOutputMode
 import dev.jj.player.subtitle.SubtitleFont
 import dev.jj.player.ui.theme.JJDarkColors
 import dev.jj.player.ui.theme.JJSecondaryButton
@@ -52,27 +51,6 @@ internal fun DecoderSettingsContent(
         onCheckedChange = { v -> onUpdate { it.copy(autoSwFallback = v) } }
     )
     ClickableSettingRow(
-        title = "디블로킹 필터 생략 (avcodec-skiploopfilter)",
-        summary = "단계 ${settings.deblockingLevel} (0=모두 적용, 4=모두 생략, 다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.DEBLOCKING) }
-    )
-    SwitchSettingRow(
-        title = stringResource(R.string.avcodec_frame_skip),
-        summary = stringResource(R.string.avcodec_frame_skip_summary),
-        checked = settings.frameSkip,
-        onCheckedChange = { v -> onUpdate { it.copy(frameSkip = v) } }
-    )
-    ClickableSettingRow(
-        title = stringResource(R.string.dav1d_threads),
-        summary = stringResource(R.string.dav1d_threads_summary, dav1dThreadLabel(settings.dav1dThreads)),
-        onClick = { onChoice(ActiveChoiceDialog.DAV1D_THREADS) }
-    )
-    ClickableSettingRow(
-        title = "비디오 출력 방식",
-        summary = "${VideoOutputMode.fromNameOrDefault(settings.videoOutputMode).label} (다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.VIDEO_OUTPUT) }
-    )
-    ClickableSettingRow(
         title = stringResource(R.string.codec_inspector_btn),
         summary = "하드웨어/소프트웨어 디코더 지원 목록 조회",
         onClick = onInspectCodecs
@@ -100,12 +78,6 @@ internal fun AudioSettingsContent(
         title = "최대 볼륨 부스트",
         summary = "${settings.maxBoostPercent}%",
         onClick = { onChoice(ActiveChoiceDialog.MAX_BOOST) }
-    )
-    SwitchSettingRow(
-        title = "배속 재생 시 음정 유지 (Time-stretch)",
-        summary = "다음 재생부터 적용",
-        checked = settings.audioTimeStretch,
-        onCheckedChange = { v -> onUpdate { it.copy(audioTimeStretch = v) } }
     )
 }
 
@@ -329,14 +301,8 @@ internal fun PlaybackSettingsContent(
 @Composable
 internal fun NetworkSettingsContent(
     settings: AppSettings,
-    onChoice: (ActiveChoiceDialog) -> Unit,
     onText: (ActiveTextDialog) -> Unit
 ) {
-    ClickableSettingRow(
-        title = "네트워크 캐싱",
-        summary = "${settings.networkCachingMs}ms (다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.NETWORK_CACHING) }
-    )
     ClickableSettingRow(
         title = "HTTP User-Agent",
         summary = settings.userAgent.ifBlank { "기본값" },
@@ -346,10 +312,7 @@ internal fun NetworkSettingsContent(
 
 @Composable
 internal fun AdvancedSettingsContent(
-    settings: AppSettings,
     hasStoragePermission: Boolean,
-    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-    onText: (ActiveTextDialog) -> Unit,
     onOpenCrashLog: () -> Unit,
     onOpenStoragePermission: () -> Unit,
     onExportSettings: () -> Unit,
@@ -357,17 +320,6 @@ internal fun AdvancedSettingsContent(
     onRequestClearHistory: () -> Unit,
     onRequestReset: () -> Unit
 ) {
-    ClickableSettingRow(
-        title = "추가 libVLC 옵션",
-        summary = settings.extraLibVlcOptions.ifBlank { "없음 (공백 구분 플래그)" },
-        onClick = { onText(ActiveTextDialog.EXTRA_VLC_OPTIONS) }
-    )
-    SwitchSettingRow(
-        title = "상세 로그 (-vv)",
-        summary = "문제 분석용 libVLC 상세 로깅 활성화",
-        checked = settings.verboseLogs,
-        onCheckedChange = { v -> onUpdate { it.copy(verboseLogs = v) } }
-    )
     ClickableSettingRow(
         title = stringResource(R.string.crash_log_title),
         summary = "비정상 종료 기록 확인, 내보내기 및 삭제",
@@ -408,6 +360,6 @@ internal fun AboutSettingsContent() {
     )
     ClickableSettingRow(
         title = "미디어 엔진",
-        summary = "libVLC 3.7.8 (LGPL 2.1+) · FFmpeg · libass · dav1d"
+        summary = stringResource(R.string.media_engine_description)
     )
 }

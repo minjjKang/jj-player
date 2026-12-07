@@ -18,7 +18,6 @@ import dev.jj.player.subtitle.ass.AssSubtitleView
 import dev.jj.player.subtitle.ass.LibassRenderWorker
 import dev.jj.player.subtitle.ass.LibassSubtitleOverlay
 import java.io.File
-import org.videolan.libvlc.util.VLCVideoLayout
 
 @OptIn(UnstableApi::class)
 class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
@@ -26,7 +25,7 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         val frame = AspectRatioFrameLayout(context)
         val video = SurfaceView(context).also(frame::addView)
         private var subtitles: SubtitleView? = null
-        private var subtitleConfig: VlcEngineConfig? = null
+        private var subtitleConfig: PlaybackEngineConfig? = null
         private var assView: AssSubtitleView? = null
         private var assFonts: AssFontResolver? = null
         private var assPositionUs: () -> Long = { 0L }
@@ -36,7 +35,7 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
         private var storageHeight = 0
         private var lastCues: List<Cue> = emptyList()
 
-        fun applySubtitleStyle(config: VlcEngineConfig) {
+        fun applySubtitleStyle(config: PlaybackEngineConfig) {
             subtitleConfig = config
             subtitles?.let { configureSubtitleView(it, config) }
         }
@@ -120,7 +119,7 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
             nativeView?.storageSize(width, height)
         }
 
-        private fun configureSubtitleView(view: SubtitleView, config: VlcEngineConfig) {
+        private fun configureSubtitleView(view: SubtitleView, config: PlaybackEngineConfig) {
             val foreground = 0xFF000000.toInt() or (config.subtitleColor and 0x00FFFFFF)
             val background = if (config.subtitleBackgroundOpacity > 0) {
                 config.subtitleBackgroundOpacity.coerceIn(0, 255) shl 24
@@ -148,17 +147,7 @@ class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     private var primary: PrimarySurface? = null
-    private var vlc: VLCVideoLayout? = null
-
-    internal fun prepareVlc(): VLCVideoLayout = vlc ?: VLCVideoLayout(context).also {
-        removePrimary()
-        addView(it)
-        vlc = it
-    }
-
     internal fun preparePrimary(): PrimarySurface = primary ?: PrimarySurface(context).also {
-        vlc?.let(::removeView)
-        vlc = null
         addView(it.frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         primary = it
     }
