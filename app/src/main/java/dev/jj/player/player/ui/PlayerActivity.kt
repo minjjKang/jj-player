@@ -76,8 +76,10 @@ import dev.jj.player.ui.icons.SkipPrevious
 import dev.jj.player.ui.icons.Subtitles
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -167,17 +169,13 @@ import dev.jj.player.subtitle.PreparedSubtitle
 import dev.jj.player.subtitle.SubtitlePreprocessor
 import dev.jj.player.subtitle.SubtitleResolver
 import dev.jj.player.ui.theme.JJAlertDialog
-import dev.jj.player.ui.theme.JJChoiceRow
-import dev.jj.player.ui.theme.JJChip
-import dev.jj.player.ui.theme.JJHorizontalDivider
 import dev.jj.player.ui.theme.JJPlayerTheme
 import dev.jj.player.ui.theme.JJPrimaryButton
 import dev.jj.player.ui.theme.JJSecondaryButton
-import dev.jj.player.ui.theme.JJSectionHeader
 import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.JJTabularStyle
-import dev.jj.player.ui.theme.JJTheme
 import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
+import dev.jj.player.ui.theme.playerOverlayBorder
 import dev.jj.player.ui.theme.playerOverlayPill
 import dev.jj.player.ui.theme.playerOverlayTextShadow
 import kotlinx.coroutines.CoroutineScope
@@ -1259,9 +1257,6 @@ private fun PlayerGestureScreen(
     var videoPanX by remember { mutableFloatStateOf(0f) }
     var videoPanY by remember { mutableFloatStateOf(0f) }
 
-    var showDecoderDialog by remember { mutableStateOf(false) }
-    var showAudioDialog by remember { mutableStateOf(false) }
-    var showSpuDialog by remember { mutableStateOf(false) }
     var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
     val canJump = state.isSeekable && state.durationMs > 0
     var playbackPanel by remember(state.uri) { mutableStateOf<PlaybackPanel?>(null) }
@@ -1569,17 +1564,13 @@ private fun PlayerGestureScreen(
         }
     }
 
-    val anyDialogOpen = showDecoderDialog || showAudioDialog || showSpuDialog ||
-        playbackPanelOpen || showTimeDialog || showSpeedPicker || showPipPrompt ||
+    val anyDialogOpen = playbackPanelOpen || showTimeDialog || showSpeedPicker || showPipPrompt ||
         resumePrompt != null || activeDialog != null || state.errorMessage != null
 
     LaunchedEffect(inPipMode) {
         if (inPipMode) {
             gestureController.onCancel()
             overlayVisible = false
-            showDecoderDialog = false
-            showAudioDialog = false
-            showSpuDialog = false
             playbackPanel = null
             showTimeDialog = false
             showSpeedPicker = false
@@ -1609,6 +1600,11 @@ private fun PlayerGestureScreen(
         gestureController.onCancel()
         overlayVisible = false
         onSystemBarsHide()
+    }
+
+    fun openPlaybackPanel(panel: PlaybackPanel) {
+        hideControlsForPanel()
+        playbackPanel = panel
     }
 
     fun currentSnapshot(): PlaybackSnapshot {
@@ -1822,12 +1818,12 @@ private fun PlayerGestureScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) { overlayInteractionTick++; showDecoderDialog = true }
+                                        .clickable(role = Role.Button) { openPlaybackPanel(PlaybackPanel.DECODER) }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                 )
                                 IconButton(
                                     modifier = Modifier.size(playerActionButtonSize),
-                                    onClick = { overlayInteractionTick++; showSpuDialog = true }
+                                    onClick = { openPlaybackPanel(PlaybackPanel.SUBTITLES) }
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
                                         Icon(
@@ -1847,16 +1843,13 @@ private fun PlayerGestureScreen(
                                     }
                                 }
                                 PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
-                                    overlayInteractionTick++
-                                    showAudioDialog = true
+                                    openPlaybackPanel(PlaybackPanel.AUDIO)
                                 }
                                 PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
-                                    hideControlsForPanel()
-                                    playbackPanel = PlaybackPanel.INFO
+                                    openPlaybackPanel(PlaybackPanel.INFO)
                                 }
                                 PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
-                                    hideControlsForPanel()
-                                    playbackPanel = PlaybackPanel.TOOLS
+                                    openPlaybackPanel(PlaybackPanel.TOOLS)
                                 }
                             }
                         }
@@ -1990,6 +1983,26 @@ private fun PlayerGestureScreen(
                         onDismiss = dismissPanel
                     ) {
                         when (panel) {
+                            PlaybackPanel.DECODER -> DecoderPickerContent(state.requestedDecoderMode) { mode ->
+                                dismissPanel()
+                                onSelectDecoder(mode)
+                            }
+                            PlaybackPanel.AUDIO -> TrackPickerContent(state.audioTracks) { id ->
+                                onSelectAudioTrack(id)
+                                dismissPanel()
+                            }
+                            PlaybackPanel.SUBTITLES -> SubtitleControlContent(
+                                tracks = state.subtitleTracks,
+                                preparedSubtitles = preparedSubtitles,
+                                spuDelayUs = state.spuDelayUs,
+                                onSelectTrack = { id ->
+                                    onSelectSubtitleTrack(id)
+                                    dismissPanel()
+                                },
+                                onOpenExternal = { openSubtitleLauncher.launch(arrayOf("*/*")) },
+                                onSelectSmiClass = onSelectSmiClass,
+                                onAdjustDelayUs = onAdjustSubtitleDelayUs
+                            )
                             PlaybackPanel.INFO -> PlayerInfoContent(state, displayTitle, zoomScale, preparedSubtitles)
                             PlaybackPanel.TOOLS -> PlayerToolsContent(
                                 audioDelayUs = state.audioDelayUs,
@@ -2076,45 +2089,6 @@ private fun PlayerGestureScreen(
                 onUnlock = { isLocked = false }
             )
         }
-    }
-
-    if (showDecoderDialog) {
-        DecoderPickerDialog(
-            selectedMode = state.requestedDecoderMode,
-            onSelect = { mode ->
-                showDecoderDialog = false
-                onSelectDecoder(mode)
-            },
-            onDismiss = { showDecoderDialog = false }
-        )
-    }
-
-    if (showAudioDialog) {
-        TrackPickerDialog(
-            title = stringResource(R.string.audio),
-            tracks = state.audioTracks,
-            onSelect = {
-                onSelectAudioTrack(it)
-                showAudioDialog = false
-            },
-            onDismiss = { showAudioDialog = false }
-        )
-    }
-
-    if (showSpuDialog) {
-        SubtitleControlDialog(
-            tracks = state.subtitleTracks,
-            preparedSubtitles = preparedSubtitles,
-            spuDelayUs = state.spuDelayUs,
-            onSelectTrack = {
-                onSelectSubtitleTrack(it)
-                showSpuDialog = false
-            },
-            onOpenExternal = { openSubtitleLauncher.launch(arrayOf("*/*")) },
-            onSelectSmiClass = onSelectSmiClass,
-            onAdjustDelayUs = onAdjustSubtitleDelayUs,
-            onDismiss = { showSpuDialog = false }
-        )
     }
 
     LaunchedEffect(canJump) { if (!canJump) showTimeDialog = false }
@@ -2217,10 +2191,9 @@ private fun PlayerGestureScreen(
 }
 
 @Composable
-private fun DecoderPickerDialog(
+private fun DecoderPickerContent(
     selectedMode: DecoderMode,
-    onSelect: (DecoderMode) -> Unit,
-    onDismiss: () -> Unit
+    onSelect: (DecoderMode) -> Unit
 ) {
     val descriptions = mapOf(
         DecoderMode.AUTO to stringResource(R.string.decoder_auto_desc),
@@ -2228,130 +2201,86 @@ private fun DecoderPickerDialog(
         DecoderMode.HW_DECODE_ONLY to stringResource(R.string.decoder_hw_desc),
         DecoderMode.SW to stringResource(R.string.decoder_sw_desc)
     )
-    JJAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.decoder_select_title)) },
-        text = {
-            Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                DecoderMode.entries.forEach { mode ->
-                    JJChoiceRow(
-                        selected = mode == selectedMode,
-                        label = mode.label,
-                        subtitle = descriptions.getValue(mode),
-                        onClick = { onSelect(mode) }
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            JJPrimaryButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
-            }
+    Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        DecoderMode.entries.forEach { mode ->
+            PlaybackPanelChoice(
+                selected = mode == selectedMode,
+                label = mode.label,
+                subtitle = descriptions.getValue(mode),
+                onClick = { onSelect(mode) }
+            )
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SubtitleControlDialog(
+private fun SubtitleControlContent(
     tracks: List<TrackInfo>,
     preparedSubtitles: List<PreparedSubtitle>,
     spuDelayUs: Long,
     onSelectTrack: (Int) -> Unit,
     onOpenExternal: () -> Unit,
     onSelectSmiClass: (String) -> Unit,
-    onAdjustDelayUs: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onAdjustDelayUs: (Long) -> Unit
 ) {
     val activeSmi = preparedSubtitles.firstOrNull { it.smiClasses.size > 1 }
-    val delayMs = spuDelayUs / 1000L
+    preparedSubtitles.firstOrNull()?.let { prep ->
+        Text(
+            text = "${prep.displayName} (${prep.detectedCharset ?: "raw"})",
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalContentColor.current.copy(alpha = 0.72f)
+        )
+    }
 
-    JJAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.subtitles)) },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    TrackPickerContent(tracks, onSelectTrack)
+
+    if (activeSmi != null) {
+        HorizontalDivider(color = playerOverlayBorder)
+        PlaybackPanelSection(stringResource(R.string.smi_language_label)) {
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                preparedSubtitles.firstOrNull()?.let { prep ->
-                    Text(
-                        text = "${prep.displayName} (${prep.detectedCharset ?: "raw"})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = JJTheme.colors.textSecondary
+                activeSmi.smiClasses.forEach { cls ->
+                    PlaybackPanelButton(
+                        label = cls,
+                        selected = cls == activeSmi.selectedSmiClass,
+                        onClick = { onSelectSmiClass(cls) }
                     )
                 }
-
-                if (tracks.isEmpty()) {
-                    Text(stringResource(R.string.no_tracks))
-                } else {
-                    Column(modifier = Modifier.selectableGroup()) {
-                        tracks.forEach { track ->
-                            JJChoiceRow(selected = track.isSelected, label = track.name, onClick = { onSelectTrack(track.id) })
-                        }
-                    }
-                }
-
-                if (activeSmi != null) {
-                    JJHorizontalDivider()
-                    JJSectionHeader(stringResource(R.string.smi_language_label))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        activeSmi.smiClasses.forEach { cls ->
-                            JJChip(
-                                selected = cls == activeSmi.selectedSmiClass,
-                                onClick = { onSelectSmiClass(cls) },
-                                label = cls
-                            )
-                        }
-                    }
-                }
-
-                JJHorizontalDivider()
-                JJSectionHeader("${stringResource(R.string.subtitle_sync_label)}: ${if (delayMs > 0) "+$delayMs" else "$delayMs"}ms")
-                PlayerDelayButtons(spuDelayUs, onAdjustDelayUs)
-
-                JJSecondaryButton(
-                    onClick = onOpenExternal,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.open_external_subtitle))
-                }
-            }
-        },
-        confirmButton = {
-            JJPrimaryButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
             }
         }
+    }
+
+    HorizontalDivider(color = playerOverlayBorder)
+    PlaybackPanelSection(stringResource(R.string.subtitle_sync_label), playbackDelayLabel(spuDelayUs)) {
+        PlaybackDelayButtons(spuDelayUs, onAdjustDelayUs)
+    }
+
+    PlaybackPanelButton(
+        label = stringResource(R.string.open_external_subtitle),
+        onClick = onOpenExternal,
+        modifier = Modifier.fillMaxWidth()
     )
 }
 
 @Composable
-private fun TrackPickerDialog(
-    title: String,
-    tracks: List<TrackInfo>,
-    onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    JJAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            if (tracks.isEmpty()) {
-                Text(stringResource(R.string.no_tracks))
-            } else {
-                Column(modifier = Modifier.selectableGroup()) {
-                    tracks.forEach { track ->
-                        JJChoiceRow(selected = track.isSelected, label = track.name, onClick = { onSelect(track.id) })
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            JJPrimaryButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
+private fun TrackPickerContent(tracks: List<TrackInfo>, onSelect: (Int) -> Unit) {
+    if (tracks.isEmpty()) {
+        Text(stringResource(R.string.no_tracks), style = MaterialTheme.typography.bodySmall)
+    } else {
+        Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            tracks.forEach { track ->
+                PlaybackPanelChoice(
+                    selected = track.isSelected,
+                    label = track.name,
+                    onClick = { onSelect(track.id) }
+                )
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -2708,6 +2637,9 @@ private fun PrecisionSeekBar(
 }
 
 private enum class PlaybackPanel(val titleRes: Int) {
+    DECODER(R.string.decoder_select_title),
+    AUDIO(R.string.audio),
+    SUBTITLES(R.string.subtitles),
     INFO(R.string.media_info),
     TOOLS(R.string.tools_dialog_title)
 }

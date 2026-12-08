@@ -1,42 +1,17 @@
 package dev.jj.player.player.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.jj.player.R
 import dev.jj.player.ui.icons.PhotoCamera
-import dev.jj.player.ui.theme.JJSecondaryButton
-import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.playerOverlayBorder
-import dev.jj.player.ui.theme.playerOverlayPill
-import dev.jj.player.ui.theme.playerOverlaySelection
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -55,11 +30,6 @@ internal fun PlayerToolsContent(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val audioDelayMs = audioDelayUs / 1000L
-    val audioDelayLabel = stringResource(
-        R.string.delay_milliseconds,
-        if (audioDelayMs > 0) "+$audioDelayMs" else audioDelayMs.toString()
-    )
     val offLabel = stringResource(R.string.player_tool_status_off)
     val abStatus = when {
         abStartMs != null && abEndMs != null -> stringResource(
@@ -74,34 +44,31 @@ internal fun PlayerToolsContent(
         stringResource(R.string.sleep_minutes_remaining, (it + 59) / 60)
     } ?: offLabel
 
-    PlayerToolSection(stringResource(R.string.audio_delay), audioDelayLabel) {
-        PlayerDelayButtons(audioDelayUs, onAdjustAudioDelayUs) { label, onClick ->
-            PlayerToolButton(label, onClick)
-        }
+    PlaybackPanelSection(stringResource(R.string.audio_delay), playbackDelayLabel(audioDelayUs)) {
+        PlaybackDelayButtons(audioDelayUs, onAdjustAudioDelayUs)
     }
-    PlayerToolSection(stringResource(R.string.ab_repeat), abStatus) {
+    PlaybackPanelSection(stringResource(R.string.ab_repeat), abStatus) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            PlayerToolButton(stringResource(R.string.ab_repeat_set_start), onSetAbStart)
-            PlayerToolButton(stringResource(R.string.ab_repeat_set_end), onSetAbEnd)
-            PlayerToolButton(stringResource(R.string.ab_repeat_clear), onClearAb)
+            PlaybackPanelButton(stringResource(R.string.ab_repeat_set_start), onSetAbStart)
+            PlaybackPanelButton(stringResource(R.string.ab_repeat_set_end), onSetAbEnd)
+            PlaybackPanelButton(stringResource(R.string.ab_repeat_clear), onClearAb)
         }
     }
-    PlayerToolSection(stringResource(R.string.sleep_timer), sleepStatus) {
+    PlaybackPanelSection(stringResource(R.string.sleep_timer), sleepStatus) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            PlayerToolButton(
+            PlaybackPanelButton(
                 label = stringResource(R.string.sleep_timer_off),
                 onClick = { onSetSleepTimerMinutes(null) },
-                highlighted = sleepTimerRemainingSec == null,
-                modifier = Modifier.semantics { selected = sleepTimerRemainingSec == null }
+                selected = sleepTimerRemainingSec == null
             )
             for (minutes in listOf(15, 30, 45, 60)) {
-                PlayerToolButton(stringResource(R.string.sleep_timer_minutes, minutes), {
+                PlaybackPanelButton(stringResource(R.string.sleep_timer_minutes, minutes), {
                     onSetSleepTimerMinutes(minutes)
                 })
             }
@@ -112,7 +79,7 @@ internal fun PlayerToolsContent(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        PlayerToolButton(
+        PlaybackPanelButton(
             label = stringResource(R.string.screenshot),
             icon = Icons.Filled.PhotoCamera,
             onClick = {
@@ -120,7 +87,7 @@ internal fun PlayerToolsContent(
                 onTakeScreenshot()
             }
         )
-        PlayerToolButton(
+        PlaybackPanelButton(
             label = stringResource(R.string.settings_title),
             icon = Icons.Filled.Settings,
             onClick = {
@@ -128,67 +95,6 @@ internal fun PlayerToolsContent(
                 onOpenSettings()
             }
         )
-    }
-}
-
-@Composable
-private fun PlayerToolSection(title: String, status: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = stringResource(R.string.player_tool_status, title, status),
-            style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle),
-            modifier = Modifier.semantics { heading() }
-        )
-        content()
-    }
-}
-
-@Composable
-private fun PlayerToolButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    highlighted: Boolean = false
-) {
-    Row(
-        modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(CircleShape)
-            .background(if (highlighted) playerOverlaySelection else Color.Transparent)
-            .playerOverlayPill(fillAlpha = 0f)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-        }
-        Text(label, style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle))
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun PlayerDelayButtons(
-    delayUs: Long,
-    onAdjust: (Long) -> Unit,
-    button: @Composable (label: String, onClick: () -> Unit) -> Unit = { label, onClick ->
-        JJSecondaryButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle))
-        }
-    }
-) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        button(stringResource(R.string.delay_seconds, "-0.5")) { onAdjust(delayUs - 500_000L) }
-        button(stringResource(R.string.delay_milliseconds, "-50")) { onAdjust(delayUs - 50_000L) }
-        button(stringResource(R.string.subtitle_sync_reset)) { onAdjust(0L) }
-        button(stringResource(R.string.delay_milliseconds, "+50")) { onAdjust(delayUs + 50_000L) }
-        button(stringResource(R.string.delay_seconds, "+0.5")) { onAdjust(delayUs + 500_000L) }
     }
 }
 
