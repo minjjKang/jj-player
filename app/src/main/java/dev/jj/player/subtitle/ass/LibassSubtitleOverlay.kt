@@ -35,7 +35,15 @@ internal class LibassSubtitleOverlay(
         if (storageWidth == width && storageHeight == height) return
         storageWidth = width
         storageHeight = height
-        resetFrame()
+        resizeFrame()
+    }
+
+    private var renderedGeneration = -1L
+
+    private fun resizeFrame() {
+        generation++
+        invalidate()
+        requestFrame()
     }
 
     fun resetFrame() {
@@ -60,10 +68,11 @@ internal class LibassSubtitleOverlay(
         inFlight = true
         pending = false
         worker.render(key, LibassRenderWorker.Size(width, height, storageWidth, storageHeight),
-            (positionUs() / 1000).coerceAtLeast(0L), target, front != null) { status, bitmap ->
+            (positionUs() / 1000).coerceAtLeast(0L), target, front != null && renderedGeneration == stamp) { status, bitmap ->
             inFlight = false
             if (!isAttachedToWindow) return@render
             if (stamp == generation && status > 0) {
+                renderedGeneration = stamp
                 spare = front
                 front = bitmap
                 visiblePixels = status == 1
@@ -85,7 +94,7 @@ internal class LibassSubtitleOverlay(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        resetFrame()
+        resizeFrame()
     }
 
     override fun onAttachedToWindow() {

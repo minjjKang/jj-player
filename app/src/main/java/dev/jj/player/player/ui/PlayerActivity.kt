@@ -34,7 +34,7 @@ import androidx.activity.addCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import dev.jj.player.player.engine.PlaybackEngines
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -182,7 +182,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -209,7 +212,7 @@ class PlayerActivity : ComponentActivity() {
     private var serviceStartPending = false
     private var requestJob: Job? = null
     private var openedRequest: PlayRequest? = null
-    private var waitingForPrimary = false
+    private var uiSeeking by mutableStateOf(false)
 
     private fun startPlaybackServiceIfPending() {
         if (!serviceStartPending || uiResumePrompt != null) return
@@ -289,9 +292,8 @@ class PlayerActivity : ComponentActivity() {
             engineFlow.value?.state?.value?.let(::persistCurrentState)
             finishWithOptionalResult("user")
         }
-        prepareAndOpen(initialRequest)
-
         val layout = videoLayout()
+        layout.preparePrimary()
         val root = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             addView(layout)
@@ -300,6 +302,9 @@ class PlayerActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
+        window.attributes = window.attributes.apply {
+            rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS
+        }
         orientationController = PlayerOrientationController(isSystemAutoRotateEnabled())
         requestedOrientation = orientationController.initialUpdate().requestedOrientation
 
@@ -317,21 +322,70 @@ class PlayerActivity : ComponentActivity() {
             pendingControls = null
             installControls(root, layout)
         }
-        if (uiResumePrompt != null) pendingControls?.invoke()
+        prepareAndOpen(initialRequest)
+        observePlayback(root)
+    }
+
+    private fun observePlayback(root: View) {
         lifecycleScope.launch {
-            val initialEngine = if (waitingForPrimary) {
-                kotlinx.coroutines.withTimeoutOrNull(3_000) { engineFlow.filterNotNull().first() }
-            } else engineFlow.value
-            if (initialEngine != null) {
-                // A slow or unreachable stream must still expose the navigation controls.
-                kotlinx.coroutines.withTimeoutOrNull(3_000) {
-                    kotlinx.coroutines.flow.combine(initialEngine.firstFrame, initialEngine.state, engineFlow) { frame, state, engine ->
-                        frame || engine !== initialEngine || (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())
-                    }.first { it }
-                }
-                if (initialEngine.firstFrame.value) delay(300)
+            settingsRepository.settings.collect { loaded ->
+                if (currentSettings.useCutoutArea != loaded.useCutoutArea) applyWindowSettings(loaded)
+                currentSettings = loaded
             }
-            pendingControls?.invoke()
+        }
+        lifecycleScope.launch {
+            snapshotFlow { uiResumePrompt != null || uiShowPipPrompt }.collect {
+                if (it) pendingControls?.invoke()
+            }
+        }
+        lifecycleScope.launch {
+            engineFlow.collectLatest { engine ->
+                root.keepScreenOn = false
+                if (engine == null) return@collectLatest
+                coroutineScope {
+                    launch {
+                        engine.firstFrame.first { it }
+                        delay(1_200L)
+                        pendingControls?.invoke()
+                    }
+                    launch {
+                        snapshotFlow { uiAbStartMs to uiAbEndMs }.collect { (start, end) ->
+                            engine.setAbRepeat(start, end)
+                        }
+                    }
+                    launch {
+                        combine(engine.state, snapshotFlow { currentSettings.keepScreenOn to uiSeeking }) { state, settings ->
+                            settings.first && (state.isPlaying || settings.second)
+                        }.distinctUntilChanged().collect { root.keepScreenOn = it }
+                    }
+                    launch {
+                        combine(engine.state, snapshotFlow { uiResumePrompt == null }) { state, canFinish ->
+                            state.ended && canFinish
+                        }.distinctUntilChanged().collect { ended ->
+                            if (ended) when (currentSettings.endBehavior) {
+                                EndBehavior.REPEAT_ONE -> {
+                                    engine.seekTo(0L, fast = false)
+                                    engine.play()
+                                }
+                                EndBehavior.NEXT -> {
+                                    if (uiPlaylist?.hasNext == true) playRelativeFromPlaylist(1)
+                                    else finishWithOptionalResult("playback_completion")
+                                }
+                                EndBehavior.CLOSE -> finishWithOptionalResult("playback_completion")
+                            }
+                        }
+                    }
+                    engine.state.collect { state ->
+                        state.fallbackNotice?.let {
+                            Toast.makeText(this@PlayerActivity, it, Toast.LENGTH_SHORT).show()
+                            engine.clearFallbackNotice()
+                        }
+                        if (state.errorMessage != null || (state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty())) {
+                            pendingControls?.invoke()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -342,48 +396,10 @@ class PlayerActivity : ComponentActivity() {
             setSoftwareVolume = { pct -> engineFlow.value?.setSoftwareVolume(pct) },
             getSoftwareVolume = { engineFlow.value?.getSoftwareVolume() ?: 100 }
         )
-        lifecycleScope.launch {
-            settingsRepository.settings.collect { loaded ->
-                currentSettings = loaded
-                applyWindowSettings(loaded)
-            }
-        }
         val overlay = ComposeView(this)
-        root.addView(overlay)
         overlay.setContent {
             val engine = engineFlow.collectAsStateWithLifecycle().value
             val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
-
-            LaunchedEffect(playerState.fallbackNotice) {
-                val notice = playerState.fallbackNotice ?: return@LaunchedEffect
-                Toast.makeText(this@PlayerActivity, notice, Toast.LENGTH_SHORT).show()
-                engine?.clearFallbackNotice()
-            }
-
-            LaunchedEffect(engine, uiAbStartMs, uiAbEndMs) {
-                engine?.setAbRepeat(uiAbStartMs, uiAbEndMs)
-            }
-
-            // End of playback behavior
-            LaunchedEffect(playerState.ended, uiResumePrompt) {
-                if (!playerState.ended || uiResumePrompt != null) return@LaunchedEffect
-                when (currentSettings.endBehavior) {
-                    EndBehavior.REPEAT_ONE -> {
-                        engine?.seekTo(0L, fast = false)
-                        engine?.play()
-                    }
-                    EndBehavior.NEXT -> {
-                        if (uiPlaylist?.hasNext == true) {
-                            playRelativeFromPlaylist(1)
-                        } else {
-                            finishWithOptionalResult("playback_completion")
-                        }
-                    }
-                    EndBehavior.CLOSE -> {
-                        finishWithOptionalResult("playback_completion")
-                    }
-                }
-            }
 
             JJPlayerTheme(themeMode = currentSettings.appTheme) {
                 val displayTitle = uiResolvedTitle
@@ -408,13 +424,7 @@ class PlayerActivity : ComponentActivity() {
                     volumeController = volumeController,
                     videoLayout = layout,
                     onSystemBarsHide = ::hideSystemBars,
-                    onKeepScreenOnChanged = { keepScreenOn ->
-                        if (keepScreenOn) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                    },
+                    onSeekingChanged = { uiSeeking = it },
                     onSelectDecoder = { mode -> engine?.setDecoderMode(mode) },
                     onTogglePlayPause = { engine?.togglePlayPause() },
                     onSavePlaybackPosition = { engine?.state?.value?.let(::persistCurrentState) },
@@ -538,6 +548,7 @@ class PlayerActivity : ComponentActivity() {
                 )
             }
         }
+        root.addView(overlay)
         return overlay
     }
 
@@ -650,18 +661,17 @@ class PlayerActivity : ComponentActivity() {
         uiAbEndMs = null
         val fromStart = intent.getBooleanExtra("from_start", false)
         requestJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            val loadedSettings = settingsRepository.startupSettings()
+            val explicitStart = fromStart || request.startPositionMs > 0
+            val history = if (explicitStart) null else async(Dispatchers.IO) { repository.getState(request.uri) }
+            val loadedSettings = withContext(Dispatchers.IO) { settingsRepository.startupSettings() }
             if (currentRequest !== request) return@launch
             currentSettings = loadedSettings
             applyWindowSettings(loadedSettings)
 
-            val explicitStart = fromStart || request.startPositionMs > 0
             val agent = request.httpUserAgent ?: loadedSettings.userAgent.ifBlank { null }
             var pages = ExoPlayerEngine.createPageCache(request.uri, agent, request.httpReferer, request.manifestMimeType)?.also { it.warmFirstPage() }
             try {
-                val saved = if (!explicitStart && loadedSettings.rememberPerFileState) {
-                    withContext(Dispatchers.IO) { repository.getState(request.uri) }
-                } else null
+                val saved = if (loadedSettings.rememberPerFileState) history?.await() else null
                 if (currentRequest !== request || isFinishing) return@launch
                 val resume = !explicitStart && MediaStateRepository.shouldPromptResume(saved)
                 val prompt = if (resume && loadedSettings.resumeMode == ResumeMode.ASK) {
@@ -754,14 +764,7 @@ class PlayerActivity : ComponentActivity() {
             val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
             if (currentRequest !== request || isFinishing) return@open
             if (engineFlow.value == null && ExoPlayerEngine.constructionPending) {
-                // Let the window attach its real surface while the player finishes building.
-                videoLayout().preparePrimary()
-                waitingForPrimary = true
-                try {
-                    ExoPlayerEngine.awaitConstruction()
-                } finally {
-                    waitingForPrimary = false
-                }
+                ExoPlayerEngine.awaitConstruction()
                 if (currentRequest !== request || isFinishing) return@open
             }
             if (prompt != null) lifecycle.withStarted { }
@@ -1114,7 +1117,6 @@ class PlayerActivity : ComponentActivity() {
 
     private fun toggleOneShotOrientation() {
         orientationController.onSystemAutoRotateChanged(isSystemAutoRotateEnabled())
-            ?.let(::applyOrientationUpdate)
         val update = orientationController.onToggleButton(resources.configuration.orientation)
         applyOrientationUpdate(update)
     }
@@ -1207,7 +1209,7 @@ private fun PlayerGestureScreen(
     volumeController: VolumeController,
     videoLayout: PlaybackVideoLayout,
     onSystemBarsHide: () -> Unit,
-    onKeepScreenOnChanged: (Boolean) -> Unit,
+    onSeekingChanged: (Boolean) -> Unit,
     onSelectDecoder: (DecoderMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSavePlaybackPosition: () -> Unit,
@@ -1292,8 +1294,7 @@ private fun PlayerGestureScreen(
     val displayPosMs = if (isScrubbing) scrubPositionMs else activeSeekHud?.targetMs ?: state.positionMs
     val seeking = isScrubbing || activeSeekHud != null
     val showPauseButton = if (seeking) wasPlayingBeforeScrub else state.isPlaying
-    val keepScreenOn = appSettings.keepScreenOn && (state.isPlaying || seeking)
-    LaunchedEffect(keepScreenOn) { onKeepScreenOnChanged(keepScreenOn) }
+    LaunchedEffect(seeking) { onSeekingChanged(seeking) }
     val snapEnabled by rememberUpdatedState(appSettings.fastScrubPlayback && canJump &&
         (state.videoMeta != null || state.videoTracks.any { it.id >= 0 }))
 
@@ -1535,7 +1536,7 @@ private fun PlayerGestureScreen(
                 }
             }
     ) {
-        SideEffect {
+        LaunchedEffect(videoLayout, zoomScale, videoPanX, videoPanY) {
             videoLayout.scaleX = zoomScale
             videoLayout.scaleY = zoomScale
             videoLayout.translationX = videoPanX
@@ -1672,67 +1673,7 @@ private fun PlayerGestureScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (showControls) {
-                        val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = sideInset, end = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = displayTitle,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 18.sp,
-                                    shadow = playerOverlayTextShadow
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PlayerActionPill {
-                                Text(
-                                    text = state.requestedDecoderMode.label,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button) { openPlaybackPanel(PlaybackPanel.DECODER) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                )
-                                IconButton(
-                                    modifier = Modifier.size(playerActionButtonSize),
-                                    onClick = { openPlaybackPanel(PlaybackPanel.SUBTITLES) }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Subtitles,
-                                            contentDescription = stringResource(R.string.subtitles),
-                                            tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f),
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                        if (subtitleActive) {
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.BottomCenter)
-                                                    .size(8.dp, 2.dp)
-                                                    .background(Color.White, CircleShape)
-                                            )
-                                        }
-                                    }
-                                }
-                                PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
-                                    openPlaybackPanel(PlaybackPanel.AUDIO)
-                                }
-                                PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
-                                    openPlaybackPanel(PlaybackPanel.INFO)
-                                }
-                                PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
-                                    openPlaybackPanel(PlaybackPanel.TOOLS)
-                                }
-                            }
-                        }
+                        PlayerTopControls(displayTitle, state, sideInset, ::openPlaybackPanel)
                     }
                     Spacer(Modifier.weight(1f))
 
@@ -1812,40 +1753,11 @@ private fun PlayerGestureScreen(
                         )
                     }
                     if (showControls) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = actionInset, end = actionInset, top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            PlayerActionPill(compact = true) {
-                                PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
-                                    overlayInteractionTick++
-                                    isLocked = true
-                                }
-                                PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
-                                    overlayInteractionTick++
-                                    onEnterPip()
-                                }
-                                PlayerActionButton(Icons.Filled.PhotoCamera, stringResource(R.string.screenshot)) {
-                                    overlayInteractionTick++
-                                    onTakeScreenshot()
-                                }
-                            }
-                            PlayerActionPill(compact = true) {
-                                PlaybackSpeedButton(state.playbackRate) {
-                                    hideControlsForPanel()
-                                    showSpeedPicker = true
-                                }
-                                PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
-                                    overlayInteractionTick++
-                                    onCycleAspect()
-                                }
-                                PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
-                                    overlayInteractionTick++
-                                    onToggleRotation()
-                                }
-                            }
-                        }
+                        PlayerBottomControls(
+                            actionInset, state.playbackRate, { overlayInteractionTick++ }, { isLocked = true },
+                            onEnterPip, onTakeScreenshot, { hideControlsForPanel(); showSpeedPicker = true },
+                            onCycleAspect, onToggleRotation
+                        )
                     }
                 }
                 if (showSpeedPicker && !inPipMode) {
@@ -1930,49 +1842,15 @@ private fun PlayerGestureScreen(
             }
 
             if (showControls) {
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PlaybackOverlayButton(
-                        icon = Icons.Filled.SkipPrevious,
-                        label = stringResource(R.string.previous_video),
-                        diameter = 56.dp,
-                        iconSize = 30.dp,
-                        fillAlpha = 0.34f
-                    ) {
+                PlayerCenterControls(
+                    Modifier.align(Alignment.Center), showPauseButton, hasNext,
+                    onPrevious = {
                         overlayInteractionTick++
-                        if (state.positionMs >= 3_000L || !hasPrevious) {
-                            seekTo(0L)
-                        } else {
-                            onPreviousVideo()
-                        }
-                    }
-
-                    PlaybackOverlayButton(
-                        icon = if (showPauseButton) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        label = stringResource(if (showPauseButton) R.string.pause else R.string.play),
-                        diameter = 72.dp,
-                        iconSize = 40.dp,
-                        fillAlpha = 0.42f
-                    ) {
-                        overlayInteractionTick++
-                        onTogglePlayPause()
-                    }
-
-                    PlaybackOverlayButton(
-                        icon = Icons.Filled.SkipNext,
-                        label = stringResource(R.string.next_video),
-                        diameter = 56.dp,
-                        iconSize = 30.dp,
-                        fillAlpha = 0.34f,
-                        enabled = hasNext
-                    ) {
-                        overlayInteractionTick++
-                        onNextVideo()
-                    }
-                }
+                        if (state.positionMs >= 3_000L || !hasPrevious) seekTo(0L) else onPreviousVideo()
+                    },
+                    onTogglePlayPause = { overlayInteractionTick++; onTogglePlayPause() },
+                    onNextVideo = { overlayInteractionTick++; onNextVideo() }
+                )
             }
         }
 
@@ -1986,11 +1864,198 @@ private fun PlayerGestureScreen(
     }
 
     LaunchedEffect(canJump) { if (!canJump) showTimeDialog = false }
-    if (showTimeDialog && canJump) {
+    PlayerModals(
+        showTimeDialog && canJump, state.durationMs, { showTimeDialog = false }, ::seekTo,
+        showPipPrompt, onDismissPipPrompt, onRespondPipPrompt, resumePrompt, onResumeChoice,
+        state.errorMessage, onDismissError, onRetryPlayback
+    )
+
+}
+
+@Composable
+private fun PlayerTopControls(
+    displayTitle: String,
+    state: PlayerState,
+    sideInset: Dp,
+    openPlaybackPanel: (PlaybackPanel) -> Unit
+) {
+    val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = sideInset, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = displayTitle,
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                shadow = playerOverlayTextShadow
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        PlayerActionPill {
+            Text(
+                text = state.requestedDecoderMode.label,
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { openPlaybackPanel(PlaybackPanel.DECODER) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+            IconButton(
+                modifier = Modifier.size(playerActionButtonSize),
+                onClick = { openPlaybackPanel(PlaybackPanel.SUBTITLES) }
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Subtitles,
+                        contentDescription = stringResource(R.string.subtitles),
+                        tint = Color.White.copy(alpha = if (subtitleActive) 1f else 0.72f),
+                        modifier = Modifier.size(26.dp)
+                    )
+                    if (subtitleActive) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .size(8.dp, 2.dp)
+                                .background(Color.White, CircleShape)
+                        )
+                    }
+                }
+            }
+            PlayerActionButton(Icons.Filled.Audiotrack, stringResource(R.string.audio)) {
+                openPlaybackPanel(PlaybackPanel.AUDIO)
+            }
+            PlayerActionButton(Icons.Filled.Info, stringResource(R.string.media_info)) {
+                openPlaybackPanel(PlaybackPanel.INFO)
+            }
+            PlayerActionButton(Icons.Filled.MoreVert, stringResource(R.string.more_options)) {
+                openPlaybackPanel(PlaybackPanel.TOOLS)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerBottomControls(
+    actionInset: Dp,
+    playbackRate: Float,
+    onInteraction: () -> Unit,
+    onLock: () -> Unit,
+    onEnterPip: () -> Unit,
+    onTakeScreenshot: () -> Unit,
+    onSpeedPicker: () -> Unit,
+    onCycleAspect: () -> Unit,
+    onToggleRotation: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = actionInset, end = actionInset, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        PlayerActionPill(compact = true) {
+            PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
+                onInteraction()
+                onLock()
+            }
+            PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
+                onInteraction()
+                onEnterPip()
+            }
+            PlayerActionButton(Icons.Filled.PhotoCamera, stringResource(R.string.screenshot)) {
+                onInteraction()
+                onTakeScreenshot()
+            }
+        }
+        PlayerActionPill(compact = true) {
+            PlaybackSpeedButton(playbackRate) {
+                onSpeedPicker()
+            }
+            PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
+                onInteraction()
+                onCycleAspect()
+            }
+            PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
+                onInteraction()
+                onToggleRotation()
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerCenterControls(
+    modifier: Modifier,
+    showPauseButton: Boolean,
+    hasNext: Boolean,
+    onPrevious: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNextVideo: () -> Unit
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PlaybackOverlayButton(
+            icon = Icons.Filled.SkipPrevious,
+            label = stringResource(R.string.previous_video),
+            diameter = 56.dp,
+            iconSize = 30.dp,
+            fillAlpha = 0.34f
+        ) {
+            onPrevious()
+        }
+
+        PlaybackOverlayButton(
+            icon = if (showPauseButton) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            label = stringResource(if (showPauseButton) R.string.pause else R.string.play),
+            diameter = 72.dp,
+            iconSize = 40.dp,
+            fillAlpha = 0.42f
+        ) {
+            onTogglePlayPause()
+        }
+
+        PlaybackOverlayButton(
+            icon = Icons.Filled.SkipNext,
+            label = stringResource(R.string.next_video),
+            diameter = 56.dp,
+            iconSize = 30.dp,
+            fillAlpha = 0.34f,
+            enabled = hasNext
+        ) {
+            onNextVideo()
+        }
+    }
+}
+
+@Composable
+private fun PlayerModals(
+    showTimeDialog: Boolean,
+    durationMs: Long,
+    dismissTime: () -> Unit,
+    seekTo: (Long) -> Unit,
+    showPipPrompt: Boolean,
+    onDismissPipPrompt: () -> Unit,
+    onRespondPipPrompt: (Boolean) -> Unit,
+    resumePrompt: ResumePrompt?,
+    onResumeChoice: (Boolean) -> Unit,
+    errorMessage: String?,
+    onDismissError: () -> Unit,
+    onRetryPlayback: () -> Unit
+) {
+    if (showTimeDialog) {
         var input by remember { mutableStateOf("") }
-        val targetMs = parsePlaybackTime(input, state.durationMs)
+        val targetMs = parsePlaybackTime(input, durationMs)
         JJAlertDialog(
-            onDismissRequest = { showTimeDialog = false },
+            onDismissRequest = { dismissTime() },
             title = { Text(stringResource(R.string.jump_time)) },
             text = {
                 OutlinedTextField(
@@ -2008,10 +2073,10 @@ private fun PlayerGestureScreen(
             confirmButton = {
                 JJPrimaryButton(enabled = targetMs != null, onClick = {
                     targetMs?.let { seekTo(it) }
-                    showTimeDialog = false
+                    dismissTime()
                 }) { Text(stringResource(R.string.jump_time_apply)) }
             },
-            dismissButton = { JJSecondaryButton(onClick = { showTimeDialog = false }) { Text(stringResource(R.string.close)) } }
+            dismissButton = { JJSecondaryButton(onClick = { dismissTime() }) { Text(stringResource(R.string.close)) } }
         )
     }
 
@@ -2058,7 +2123,7 @@ private fun PlayerGestureScreen(
         )
     }
 
-    state.errorMessage?.let { msg ->
+    errorMessage?.let { msg ->
         JJAlertDialog(
             onDismissRequest = onDismissError,
             title = { Text(stringResource(R.string.playback_error_title)) },
@@ -2075,7 +2140,6 @@ private fun PlayerGestureScreen(
             }
         )
     }
-
 }
 
 @Composable

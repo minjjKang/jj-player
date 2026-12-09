@@ -54,5 +54,12 @@ class SeekDecoderPolicyTest {
         assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-120_000L, isLastBuffer = false))
         assertTrue(SeekDecoderPolicy.shouldDropSoftwareOutput(-120_001L, isLastBuffer = false))
         assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-300_000L, isLastBuffer = true))
+        // Fast software playback keeps decoded frames up to -450ms to prevent 8-9fps force-render collapse.
+        assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-250_000L, isLastBuffer = false, playbackSpeed = 2f))
+        assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-450_000L, isLastBuffer = false, playbackSpeed = 2f))
+        assertTrue(SeekDecoderPolicy.shouldDropSoftwareOutput(-450_001L, isLastBuffer = false, playbackSpeed = 2f))
+        // Unknown-FPS MKV at >1x speed hints 60fps*speed instead of under-hinting 30fps*speed.
+        assertEquals(120f, SeekDecoderPolicy.hardwareRate(-1f, -1f, -1f, 2f), 0f)
+        assertEquals(30f, SeekDecoderPolicy.hardwareRate(-1f, -1f, -1f, 1f), 0f)
     }
 }

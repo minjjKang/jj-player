@@ -3,6 +3,7 @@ package dev.jj.player.player.engine
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.view.Gravity
 import android.view.SurfaceView
 import android.widget.FrameLayout
@@ -23,7 +24,9 @@ import java.io.File
 class PlaybackVideoLayout(context: Context) : FrameLayout(context) {
     internal class PrimarySurface(context: Context) {
         val frame = AspectRatioFrameLayout(context)
-        val video = SurfaceView(context).also(frame::addView)
+        val video = SurfaceView(context).apply {
+            if (Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+        }.also(frame::addView)
         private var subtitles: SubtitleView? = null
         private var subtitleConfig: PlaybackEngineConfig? = null
         private var assView: AssSubtitleView? = null

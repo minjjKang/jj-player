@@ -19,6 +19,13 @@ internal class DecoderWarmup {
     companion object {
         val selector = selectorFor { DecoderMode.AUTO }
 
+        internal fun <T> takeCompleted(pending: CompletableFuture<T?>?, release: (T) -> Unit): T? {
+            if (pending == null) return null
+            if (pending.isDone) return pending.getNow(null)
+            pending.thenAcceptAsync { value -> value?.let(release) }
+            return null
+        }
+
         fun selectorFor(modeProvider: () -> DecoderMode) = MediaCodecSelector { mime, secure, tunneling ->
             val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
             if (!mime.startsWith("video/")) return@MediaCodecSelector codecs
@@ -77,7 +84,7 @@ internal class DecoderWarmup {
     }
 
     fun take(name: String): MediaCodec? {
-        val codec = detach()?.join() ?: return null
+        val codec = takeCompleted(detach()) { it.release() } ?: return null
         if (codec.name == name) return codec
         codec.release()
         return null

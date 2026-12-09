@@ -2,6 +2,7 @@ package dev.jj.player.player.engine
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -9,7 +10,24 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
-internal class VolumeBoostAudioProcessor : BaseAudioProcessor() {
+internal class VolumeBoostAudioProcessor private constructor(private val pcm: PcmScaler) : AudioProcessor by pcm {
+    constructor() : this(PcmScaler())
+
+    var gain: Float
+        get() = pcm.gain
+        set(value) { pcm.gain = value }
+
+    // Negotiate the PCM format once. Gain can change between writes on an already-open AudioTrack.
+    override fun isActive() = pcm.isActive && gain != 1f
+
+    override fun flush(streamMetadata: AudioProcessor.StreamMetadata) = pcm.flush(streamMetadata)
+
+    @Deprecated("Use flush(StreamMetadata)")
+    override fun flush() = flush(AudioProcessor.StreamMetadata.DEFAULT)
+}
+
+@OptIn(UnstableApi::class)
+private class PcmScaler : BaseAudioProcessor() {
     @Volatile
     var gain: Float = 1f
 

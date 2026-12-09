@@ -27,6 +27,7 @@ internal class ScrubPlayback(
     private val submissions = ArrayDeque<Submission>()
 
     val isActive get() = resumeAfterScrub != null
+    val settleDelayMs get() = if (rapidMotion) 140L else 70L
     val willResume get() = resumeAfterScrub == true
 
     fun begin(wasPlaying: Boolean) {

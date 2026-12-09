@@ -123,8 +123,8 @@ internal class ExoPlayerEngine(
                 val renderers = PlaybackRenderers(context.applicationContext)
                 if (Build.VERSION.SDK_INT < 31) {
                     renderers.videoWarmup = DecoderWarmup().apply { start(MimeTypes.VIDEO_H264) }
+                    renderers.audioWarmup = DecoderWarmup().apply { start(MimeTypes.AUDIO_AAC) }
                 }
-                renderers.audioWarmup = DecoderWarmup().apply { start(MimeTypes.AUDIO_AAC) }
                 buildPlayer(context.applicationContext, renderers)
             }
             val finished = CompletableDeferred<Unit>()
@@ -227,7 +227,7 @@ internal class ExoPlayerEngine(
         var resetRequest: ExactSeekBoost.Request? = null
         var retainScrubAudio = false
         var seekAudioProvider: SeekAudioOutputProvider? = null
-        val volumeBoost = VolumeBoostAudioProcessor()
+        @Volatile var volumeGain = 1f
 
         init {
             setMediaCodecSelector(DecoderWarmup.selectorFor { decoderMode })
@@ -287,7 +287,9 @@ internal class ExoPlayerEngine(
             override fun shouldDiscardDecoderInputBuffer(buffer: DecoderInputBuffer): Boolean {
                 if (joinFrames.protectInput(buffer.timeUs)) return false
                 val data = buffer.data
-                if (!buffer.notDependedOn() && data != null && buffer.timeUs < lastResetPositionUs &&
+                val preroll = buffer.timeUs < lastResetPositionUs
+                val softwareFast = !preroll && codecInfo?.hardwareAccelerated == false && playbackSpeed > 1.05f
+                if (!buffer.notDependedOn() && data != null && (preroll || softwareFast) &&
                     (inputMime == MimeTypes.VIDEO_H264 || inputMime == MimeTypes.VIDEO_H265) &&
                     !buffer.isEndOfStream && !buffer.isLastSample && !buffer.isKeyFrame &&
                     !buffer.isEncrypted && !buffer.hasSupplementalData() && !hasReadStreamToEnd() &&
@@ -328,12 +330,13 @@ internal class ExoPlayerEngine(
                 val media3Rate = super.getCodecOperatingRateV23(targetPlaybackSpeed, format, streamFormats)
                 val info = codecInfo
                 if (info != null && !info.hardwareAccelerated) return media3Rate
-                val base = SeekDecoderPolicy.steadyRate(
+                val base = SeekDecoderPolicy.hardwareRate(
                     media3Rate, CODEC_OPERATING_RATE_UNSET, format.frameRate, targetPlaybackSpeed
                 )
                 if (codec == null) {
                     configuredBurst = 0f
-                    if (Build.VERSION.SDK_INT in 31..35 && info != null && info.hardwareAccelerated &&
+                    if ((Build.VERSION.SDK_INT in 31..35 || (Build.VERSION.SDK_INT >= 36 && exactSeekBoost.hasRequest)) &&
+                        info != null && info.hardwareAccelerated &&
                         info.name.startsWith("c2.") && !info.secure && !configuration.tunneling &&
                         format.drmInitData == null &&
                         info.name != rateHintRejectedBy && info.name != capsHintRejectedBy
@@ -373,7 +376,7 @@ internal class ExoPlayerEngine(
                         val applied = runCatching { format.getFloat(MediaFormat.KEY_OPERATING_RATE) }.getOrNull() ?: 0f
                         minOf(configuredBurst, applied)
                     } else 0f
-                    if (configuredBurst == 0f) operatingRateBoosted = false
+                    if (configuredBurst == 0f || Build.VERSION.SDK_INT >= 36) operatingRateBoosted = false
                 }
             }
 
@@ -429,7 +432,7 @@ internal class ExoPlayerEngine(
                 if (joinFrames.protectOutput(earlyUs)) return false
                 val info = codecInfo
                 if (info != null && !info.hardwareAccelerated) {
-                    return SeekDecoderPolicy.shouldDropSoftwareOutput(earlyUs, isLastBuffer)
+                    return SeekDecoderPolicy.shouldDropSoftwareOutput(earlyUs, isLastBuffer, playbackSpeed)
                 }
                 return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
             }
@@ -481,7 +484,8 @@ internal class ExoPlayerEngine(
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val defaultFactory = super.getCodecAdapterFactory()
             return MediaCodecAdapter.Factory { config ->
-                val reservation = if (config.surface != null) videoWarmup else audioWarmup
+                val isVideo = config.mediaFormat.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                val reservation = if (isVideo) videoWarmup else audioWarmup
                 val allocated = if (config.crypto == null) reservation?.take(config.codecInfo.name) else null
                 val factory = if (allocated == null) defaultFactory else object : SynchronousMediaCodecAdapter.Factory() {
                     private var initial: android.media.MediaCodec? = allocated
@@ -490,7 +494,7 @@ internal class ExoPlayerEngine(
                     }
                 }
                 val format = config.mediaFormat
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || config.surface == null ||
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !isVideo ||
                     !config.codecInfo.hardwareAccelerated
                 ) return@Factory factory.createAdapter(config)
 
@@ -534,8 +538,8 @@ internal class ExoPlayerEngine(
             val provider = SeekAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
                 .setAudioOffloadSupportProvider { _, _ -> AudioOffloadSupport.DEFAULT_UNSUPPORTED }
                 .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(20_000)
-                    .setMaxPcmBufferDurationUs(60_000)
+                    .setMinPcmBufferDurationUs(40_000)
+                    .setMaxPcmBufferDurationUs(100_000)
                     .setPcmBufferMultiplicationFactor(1)
                     .build())
                 .setAudioTrackBuilderModifier { builder, output ->
@@ -545,12 +549,11 @@ internal class ExoPlayerEngine(
                         builder.setPerformanceMode(android.media.AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                     }
                 }
-                .build())
+                .build()) { volumeGain }
             seekAudioProvider = provider
             val sink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioOutputPlaybackParameters(enablePlaybackParams)
-                .setAudioProcessors(arrayOf(volumeBoost))
                 .setAudioOutputProvider(provider)
                 .build()
             return object : ForwardingAudioSink(sink) {
@@ -611,6 +614,7 @@ internal class ExoPlayerEngine(
     private data class ExternalSubtitle(val playbackUri: Uri, val sourceUri: Uri?, val label: String, val mimeType: String)
     private var networkFontUris: List<Uri>? = null
     private var externalSubtitles: List<ExternalSubtitle> = emptyList()
+    private var deferredSubtitles: List<ExternalSubtitle> = emptyList()
     private var pendingSelectExternalSubtitle = false
     private var activeSubtitleDataSource: DataSource.Factory? = null
     private var activeVideoSourceBuilder: ((Boolean, Long) -> MediaSource)? = null
@@ -941,7 +945,7 @@ internal class ExoPlayerEngine(
         configureDecoder(decoderMode)
         built.renderers.subtitleDelayUs = spuDelayUs
         built.renderers.audioDelayUs = audioDelayUs
-        built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
+        built.renderers.volumeGain = if (volumePercent > 100) volumePercent / 100f else 1f
         preferredAudio = preferredAudioTrackId
         preferredText = preferredSubtitleTrackId
         externalSubtitles = parseExternalSubtitles(subtitleUris, subtitleLabels, externalSubtitleUri, subtitleSourceUris)
@@ -966,12 +970,12 @@ internal class ExoPlayerEngine(
         activeSubtitleDataSource = directDataSource
         Log.d("JJStartup", "Opening media")
         val videoWarmup = if (Build.VERSION.SDK_INT < 31) built.renderers.videoWarmup ?: DecoderWarmup() else null
-        val audioWarmup = built.renderers.audioWarmup ?: DecoderWarmup()
+        val audioWarmup = if (Build.VERSION.SDK_INT < 31) built.renderers.audioWarmup ?: DecoderWarmup() else null
         built.renderers.videoWarmup = videoWarmup
         built.renderers.audioWarmup = audioWarmup
         val onTrackFormat: (Int, Format) -> Unit = { type, format ->
             if (type == C.TRACK_TYPE_AUDIO) {
-                audioWarmup.start(format)
+                audioWarmup?.start(format)
             } else {
                 videoWarmup?.start(format, built.renderers.decoderMode)
                 if (format.width > 0 && format.height > 0) {
@@ -1267,10 +1271,11 @@ internal class ExoPlayerEngine(
             warmSeekGop(positionMs)
         } else {
             val uri = state.value.uri ?: return
-            if (uri.scheme != "file") return
-            val path = uri.path ?: return
             val range = keyframes.seekRange(positionMs, fast = false) ?: return
-            localSeekReadAhead.warm(File(path), range)
+            when (uri.scheme) {
+                "file" -> uri.path?.let { localSeekReadAhead.warm(File(it), range) }
+                "content" -> localSeekReadAhead.warm(context.contentResolver, uri, range)
+            }
         }
     }
 
@@ -1345,7 +1350,7 @@ internal class ExoPlayerEngine(
         scrubPlayback.move(target, sync, snap, lowResolution, liveFrameMs.takeUnless { it == C.TIME_UNSET },
             samples?.precedingMs, now, if (samples == null) target else aim, samples?.followingMs)
         handler.removeCallbacks(settleScrub)
-        if (!snap) handler.postDelayed(settleScrub, 140)
+        if (!snap) handler.postDelayed(settleScrub, scrubPlayback.settleDelayMs)
         return position
     }
 
@@ -1459,7 +1464,7 @@ internal class ExoPlayerEngine(
     }
     override fun setSoftwareVolume(percent: Int) {
         volumePercent = percent.coerceIn(0, 200)
-        built.renderers.volumeBoost.gain = if (volumePercent > 100) volumePercent / 100f else 1f
+        built.renderers.volumeGain = if (volumePercent > 100) volumePercent / 100f else 1f
         player.volume = volumePercent.coerceAtMost(100) / 100f
     }
     override fun getSoftwareVolume() = volumePercent
@@ -1474,7 +1479,7 @@ internal class ExoPlayerEngine(
 
     private fun subtitleTrackInfo(): List<TrackInfo> {
         val items = tracks(C.TRACK_TYPE_TEXT)
-        if (items.isEmpty()) return emptyList()
+        if (items.isEmpty() && deferredSubtitles.isEmpty()) return emptyList()
         val hasSelected = items.any { (group, index) -> group.isTrackSelected(index) }
         val offSelected = state.value.subtitlesExplicitlyDisabled || !hasSelected
         return buildList {
@@ -1482,6 +1487,9 @@ internal class ExoPlayerEngine(
             items.forEachIndexed { id, (group, index) ->
                 val format = group.getTrackFormat(index)
                 add(TrackInfo(id, format.label ?: format.language ?: format.sampleMimeType.orEmpty(), group.isTrackSelected(index)))
+            }
+            deferredSubtitles.forEachIndexed { index, sub ->
+                add(TrackInfo(items.size + index, sub.label, false))
             }
         }
     }
@@ -1505,6 +1513,18 @@ internal class ExoPlayerEngine(
     }
     override fun selectVideoTrack(trackId: Int) = select(C.TRACK_TYPE_VIDEO, trackId)
     override fun selectSubtitleTrack(trackId: Int) {
+        if (deferredSubtitles.isNotEmpty()) {
+            val index = trackId - tracks(C.TRACK_TYPE_TEXT).size
+            if (index in deferredSubtitles.indices) {
+                val sub = deferredSubtitles[index]
+                externalSubtitles = externalSubtitles + deferredSubtitles
+                deferredSubtitles = emptyList()
+                preferredText = trackId
+                mutableState.update { it.copy(subtitlesExplicitlyDisabled = false, externalSubtitleUri = sub.sourceUri) }
+                reloadMediaSourcePreservingPosition()
+                return
+            }
+        }
         pendingSelectExternalSubtitle = false
         select(C.TRACK_TYPE_TEXT, trackId)
         if (trackId < 0) output?.showCues(emptyList())
@@ -1525,8 +1545,20 @@ internal class ExoPlayerEngine(
         val parsed = parseExternalSubtitles(uris, labels, source, sources)
         if (parsed.size < uris.size) notice(R.string.unsupported_subtitles)
         if (parsed.isEmpty()) return
-        externalSubtitles = parsed
         val shouldSelect = selectFirst && !state.value.subtitlesExplicitlyDisabled
+        val embeddedTrackCount = tracks(C.TRACK_TYPE_TEXT).size
+        val selectDiscovered = !state.value.subtitlesExplicitlyDisabled && if (preferredSubtitleId == null) {
+            shouldSelect
+        } else {
+            preferredSubtitleId - embeddedTrackCount in parsed.indices
+        }
+        if (!selectDiscovered) {
+            deferredSubtitles = parsed.filter { sub -> externalSubtitles.none { it.sourceUri == sub.sourceUri } }
+            mutableState.update { it.copy(subtitleTracks = subtitleTrackInfo()) }
+            return
+        }
+        externalSubtitles = parsed
+        deferredSubtitles = emptyList()
         preferredText = preferredSubtitleId
         pendingSelectExternalSubtitle = shouldSelect
         mutableState.update { it.copy(externalSubtitleUri = parsed.first().sourceUri) }
@@ -1582,7 +1614,7 @@ internal class ExoPlayerEngine(
             decoderMode = mode
             subtitleDelayUs = previous.subtitleDelayUs
             audioDelayUs = previous.audioDelayUs
-            volumeBoost.gain = previous.volumeBoost.gain
+            volumeGain = previous.volumeGain
         }
         built = buildPlayer(context, renderers)
         decoderName = null
@@ -1630,9 +1662,10 @@ internal class ExoPlayerEngine(
             label = ExoSubtitleSupport.labelFor(uri, effectiveSource, label),
             mimeType = mime
         )
-        externalSubtitles = listOf(next) + externalSubtitles.filterNot {
+        externalSubtitles = listOf(next) + (externalSubtitles + deferredSubtitles).filterNot {
             it.playbackUri == uri || (it.sourceUri != null && it.sourceUri == effectiveSource)
         }
+        deferredSubtitles = emptyList()
         if (select) {
             preferredText = null
             pendingSelectExternalSubtitle = true
@@ -1686,6 +1719,7 @@ internal class ExoPlayerEngine(
         awaitingResumeChoice = false
         built.renderers.startupBoost.finish()
         retryWithoutPageCache = null
+        deferredSubtitles = emptyList()
         externalSubtitles = emptyList()
         pendingSelectExternalSubtitle = false
         activeSubtitleDataSource = null

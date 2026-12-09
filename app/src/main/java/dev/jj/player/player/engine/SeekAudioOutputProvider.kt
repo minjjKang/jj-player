@@ -4,6 +4,8 @@ import android.media.AudioTrack
 import android.os.Build
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
@@ -12,10 +14,14 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.common.util.Clock
+import java.nio.ByteBuffer
 
 /** Playback-thread owned. A renderer position reset can reuse the same PCM mixer input. */
 @OptIn(UnstableApi::class)
-internal class SeekAudioOutputProvider(private val provider: AudioTrackAudioOutputProvider) :
+internal class SeekAudioOutputProvider(
+    private val provider: AudioTrackAudioOutputProvider,
+    private val gain: () -> Float
+) :
     AudioOutputProvider by provider {
     private var spare: AudioTrackAudioOutput? = null
     private var spareConfig: AudioOutputProvider.OutputConfig? = null
@@ -44,6 +50,35 @@ internal class SeekAudioOutputProvider(private val provider: AudioTrackAudioOutp
         }
         return object : ForwardingAudioOutput(output) {
             private val listeners = mutableSetOf<AudioOutput.Listener>()
+
+            private val boost = VolumeBoostAudioProcessor().apply {
+                configure(AudioFormat(config.sampleRate, Integer.bitCount(config.channelMask), config.encoding))
+                flush(StreamMetadata.DEFAULT)
+            }
+            private var pendingWrite: ByteBuffer? = null
+
+            override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                // Media3 requires retries to use the same buffer, including across a gain change.
+                val pcm = pendingWrite ?: run {
+                    boost.gain = gain()
+                    if (boost.isActive && buffer.hasRemaining()) {
+                        val start = buffer.position()
+                        boost.queueInput(buffer)
+                        buffer.position(start)
+                        boost.output
+                    } else buffer
+                }
+                val before = pcm.position()
+                val complete = output.write(pcm, encodedAccessUnitCount, presentationTimeUs)
+                if (pcm !== buffer) buffer.position(buffer.position() + pcm.position() - before)
+                pendingWrite = if (complete) null else pcm
+                return complete
+            }
+
+            override fun flush() {
+                pendingWrite = null
+                output.flush()
+            }
 
             override fun addListener(listener: AudioOutput.Listener) {
                 listeners.add(listener)
@@ -78,7 +113,7 @@ internal class SeekAudioOutputProvider(private val provider: AudioTrackAudioOutp
             !config.usePlaybackParameters && Util.isEncodingLinearPcm(config.encoding)
         ) {
             val frameBytes = Util.getPcmFrameSize(config.encoding, Integer.bitCount(config.channelMask))
-            val bytes = (config.sampleRate / 20) * frameBytes
+            val bytes = (config.sampleRate / 10) * frameBytes
             if (bytes in 1 until config.bufferSize) {
                 // Request an interactive streaming buffer. AudioFlinger can enlarge it for
                 // the route. Retry the negotiated size if this device rejects the request.
