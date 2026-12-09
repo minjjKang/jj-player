@@ -117,7 +117,8 @@
 | **Exact Seek** (`39f97bd`) | 정확 탐색 `fastPollUntilMs`, GOP 범위 캐시 워밍, `PlayerMessage` A-B 반복 | `53.77` | — | — | 회귀 게이트 이내 |
 | **Double-Tap Exact** (`df4d636`) | 더블탭 정확화 + 정확 탐색 500ms `KEY_OPERATING_RATE` 부스트 + 일시정지 flush 생략 | `49.97` | `46.14` | `46.14` | 이전 최고 기록 |
 | **Seek-Start Hillclimb R1** (`99f5a2d`) | MP4/fMP4 AVC·HEVC 의존성 플래그 + MKV Annex-B 비참조 분류기 + API 31+ Async MediaCodec + 시크바 직접 탭 경로 + `ExactSeekBoost` + HTTP 2-스트라이프 + `LocalSeekReadAhead` + 정지 오디오 선복구 | `43.08` | `39.77` | `39.77` | `SEEK_START_SCORE` `1000.05 → 324.93` |
-| **Seek-Start Hillclimb R2** (Moonshot) | 재생 중 동일 GOP 무-플러시 전방 연속 탐색(`PlaybackAudioRenderer`+`DelayedTextRenderer`) + `1024fps` VPU 버스트 & `KEY_LOW_LATENCY=0` + HTTP 3-스트라이프 리드 워밍 + `SeekJoinFrames` 재개 프레임 보호 | **`40.55`** | **`37.75`** | **`37.75`** | **`SEEK_START_SCORE 254.64`** (`3.93×`, 1080p60 더블탭 `17.6×` 단축) |
+| **Seek-Start Hillclimb R2** (`852830f`) | 재생 중 동일 GOP 무-플러시 전방 연속 탐색(`PlaybackAudioRenderer`+`DelayedTextRenderer`) + `1024fps` VPU 버스트 & `KEY_LOW_LATENCY=0` + HTTP 3-스트라이프 리드 워밍 + `SeekJoinFrames` 재개 프레임 보호 | **`40.55`** | **`37.75`** | **`37.75`** | **`SEEK_START_SCORE 254.64`** (`3.93×`, 1080p60 더블탭 `17.6×` 단축) |
+| **Seek-Start Hillclimb R3** (저사양·공통) | SDK 31–35 HW `c2.*` `configure()` 시점 `getAchievableFrameRatesFor` 버스트 협상 + `ExactSeekBoost` 4프레임/250ms 조인 윈도우 지연 복귀 및 Async 콜백 인지 폴링 + `AnnexBPreroll` O(1) 헤더 조기 거부 + 롱GOP(`>6.5s`) 빠른 드래그 릴리즈 동기 프레임 재사용 | — | — | — | **QCOM `SM6450`**: `641.51 → 504.14` (`-21.4%`), **MTK `MT8775`**: `544.80 → 503.36–532.89` (4K HEVC `-575ms`, SW AV1 `-67~91ms`) |
 
 ### 3.6 최신 기준선 상세 성적표 (`df4d636`, 12/12 케이스)
 

@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AnnexBPrerollTest {
+    @Test fun incompleteHevcNalCannotBorrowPayloadFromTheNextNal() {
+        val valid = short + bytes(0, 3, 0x80)
+        assertFalse(disposable(short + bytes(0, 3) + long + bytes(0, 3, 0x80), true, 2))
+        assertFalse(disposable(short + bytes(0, 3, 0, 0) + valid, true, 2))
+    }
+
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
     private val short = bytes(0, 0, 1)
     private val long = bytes(0, 0, 0, 1)

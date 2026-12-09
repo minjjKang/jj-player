@@ -206,19 +206,27 @@ internal class ScrubPlayback(
 
     fun commit(
         positionMs: Long, syncMs: Long? = null, displayedMs: Long? = null,
-        nowMs: Long = 0L, currentMs: Long? = null
+        nowMs: Long = 0L, currentMs: Long? = null, precedingSyncMs: Long? = null,
+        followingSyncMs: Long? = null, warmTarget: (Long) -> Unit = {}
     ) {
         // Exiting scrub mode drains Media3's pending slot. Replace a stale drag
         // target before the drain so that decoder work goes toward the release.
         val exactPending = lastPreview == (positionMs to false)
+        val tolerance = if (willResume) 32L else 0L
+        val displayedSync = syncMs != null && lastPreview == (syncMs to true) &&
+            displayedMs != null && abs(displayedMs - syncMs) <= tolerance
+        val releaseLimit = if (displayedSync && precedingSyncMs != null && followingSyncMs != null &&
+            positionMs in precedingSyncMs..followingSyncMs && (syncMs == precedingSyncMs || syncMs == followingSyncMs) &&
+            followingSyncMs - precedingSyncMs > 6_500
+        ) minOf((followingSyncMs - precedingSyncMs) / 2, 4_500L) else 2_900L
         val fast = !exactPending && syncMs != null && (syncMs == positionMs ||
-            (willResume && rapidMotion && nowMs - lastMoveMs < 140 && abs(syncMs - positionMs) <= 2_900))
+            (willResume && rapidMotion && nowMs - lastMoveMs in 0L until 140 && abs(syncMs - positionMs) <= releaseLimit))
         val target = if (fast) requireNotNull(syncMs) else positionMs
+        warmTarget(target)
         // The player position can reflect a queued seek before the codec produces it.
         // Reuse a rendered frame only when the pending request agrees with it.
         val submitted = lastPreview
         val pendingMs = submitted?.first ?: currentMs
-        val tolerance = if (willResume) 32L else 0L
         val canReuse = pendingMs != null && displayedMs != null &&
             abs(pendingMs - target) <= tolerance && abs(displayedMs - target) <= tolerance &&
             (submitted?.second != true || syncMs == submitted.first) &&

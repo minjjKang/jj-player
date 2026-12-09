@@ -3,6 +3,9 @@ package dev.jj.player.player.engine
 internal object SeekDecoderPolicy {
     const val BURST_RATE = 1024f
 
+    fun measuredBurst(measured: Float?): Float =
+        measured?.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(BURST_RATE) ?: 0f
+
     fun steadyRate(media3Rate: Float, unset: Float, frameRate: Float, speed: Float): Float =
         if (media3Rate == unset) (frameRate.takeIf { it > 0f } ?: 30f) * speed else media3Rate
 

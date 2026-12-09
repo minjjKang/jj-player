@@ -5,6 +5,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScrubMotionTest {
+    @Test
+    fun rapidLongGopReleaseWarmsAndReusesOnlyTheDisplayedSyncPreview() {
+        fun release(displayed: Long, preview: Long, target: Long = 37_083): Long {
+            seeks.clear()
+            scrub.begin(true)
+            scrub.move(30_000, 30_000, true, nowMs = 100)
+            scrub.move(target, preview, true, nowMs = 120)
+            var warmed = -1L
+            scrub.commit(target, 40_000, displayed, 125, precedingSyncMs = 30_000, followingSyncMs = 40_000) {
+                warmed = it
+            }
+            return warmed
+        }
+        assertEquals(40_000L, release(40_010, 40_000))
+        assertEquals(listOf(30_000L to true, 40_000L to true), seeks)
+        assertEquals(37_083L, release(39_900, 40_000))
+        assertEquals(37_083L to false, seeks.last())
+        assertEquals(37_083L, release(40_000, 30_000))
+        assertEquals(37_083L to false, seeks.last())
+        assertEquals(35_499L, release(40_000, 40_000, 35_499))
+        assertEquals(35_499L to false, seeks.last())
+    }
+
     private val seeks = mutableListOf<Pair<Long, Boolean>>()
     private val scrub = ScrubPlayback({}, {}, {}, { target, fast -> seeks += target to fast })
 

@@ -16,6 +16,11 @@ class SeekDecoderPolicyTest {
         assertEquals(1024f, SeekDecoderPolicy.boostedRate(30f, 60f, true), 0f)
         assertEquals(60f, SeekDecoderPolicy.boostedRate(30f, 60f, false), 0f)
         assertEquals(1200f, SeekDecoderPolicy.boostedRate(30f, 1200f, true), 0f)
+        assertEquals(305f, SeekDecoderPolicy.measuredBurst(305f), 0f)
+        assertEquals(1024f, SeekDecoderPolicy.measuredBurst(1200f), 0f)
+        assertEquals(0f, SeekDecoderPolicy.measuredBurst(null), 0f)
+        assertEquals(0f, SeekDecoderPolicy.measuredBurst(Float.NaN), 0f)
+        assertEquals(0f, SeekDecoderPolicy.measuredBurst(-1f), 0f)
     }
 
     @Test fun joinProtectsFourPresentedFramesAndStillDiscardsPreroll() {
