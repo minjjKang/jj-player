@@ -242,16 +242,20 @@ internal class ExoPlayerEngine(
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
                 .experimentalSetParseAv1SampleDependencies(true)
-                .experimentalSetLateThresholdToDropDecoderInputUs(15_000L)
                 .setEarlySchedulingThresholdUs(50_000L)
             if (Build.VERSION.SDK_INT >= 34) {
                 builder.experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             }
-            out.add(PlaybackVideoRenderer(builder))
+            val primary = PlaybackVideoRenderer(builder)
+            out.add(primary)
             if (decoderMode != DecoderMode.HW_PLUS && FfmpegLibrary.isAvailable()) {
                 val software = FfmpegVideoRenderer(allowedVideoJoiningTimeMs, eventHandler, eventListener,
                     MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
-                if (decoderMode == DecoderMode.SW) out.add(out.lastIndex, software) else out.add(software)
+                if (decoderMode == DecoderMode.SW) {
+                    out.add(out.lastIndex, software)
+                } else {
+                    out.add(FallbackVideoRenderer(software, primary.capabilities))
+                }
             }
         }
 
@@ -316,11 +320,12 @@ internal class ExoPlayerEngine(
                 format: Format,
                 streamFormats: Array<out Format>
             ): Float {
-                val base = SeekDecoderPolicy.steadyRate(
-                    super.getCodecOperatingRateV23(targetPlaybackSpeed, format, streamFormats),
-                    CODEC_OPERATING_RATE_UNSET, format.frameRate, targetPlaybackSpeed
-                )
+                val media3Rate = super.getCodecOperatingRateV23(targetPlaybackSpeed, format, streamFormats)
                 val info = codecInfo
+                if (info != null && !info.hardwareAccelerated) return media3Rate
+                val base = SeekDecoderPolicy.steadyRate(
+                    media3Rate, CODEC_OPERATING_RATE_UNSET, format.frameRate, targetPlaybackSpeed
+                )
                 if (codec == null) {
                     configuredBurst = 0f
                     if (Build.VERSION.SDK_INT in 31..35 && info != null && info.hardwareAccelerated &&
@@ -815,7 +820,7 @@ internal class ExoPlayerEngine(
                         output?.frame?.setAspectRatio(if (format.rotationDegrees % 180 == 0) ratio else 1f / ratio)
                     }
                 }
-                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO)) {
+                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
                     if (built.renderers.decoderMode == DecoderMode.HW_PLUS && switchToSoftware()) return
                     fail(context.getString(R.string.unsupported_video))
                     return
