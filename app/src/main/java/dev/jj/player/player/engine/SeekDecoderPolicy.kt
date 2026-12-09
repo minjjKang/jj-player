@@ -2,6 +2,7 @@ package dev.jj.player.player.engine
 
 internal object SeekDecoderPolicy {
     const val BURST_RATE = 1024f
+    const val SOFTWARE_LATE_DROP_THRESHOLD_US = -120_000L
 
     fun measuredBurst(measured: Float?): Float =
         measured?.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(BURST_RATE) ?: 0f
@@ -11,6 +12,10 @@ internal object SeekDecoderPolicy {
 
     fun boostedRate(steady: Float, ceiling: Float, burst: Boolean): Float =
         maxOf(steady, ceiling, if (burst) BURST_RATE else 0f)
+
+    /** Software decoders already spent CPU decoding the output buffer; dropping it at -30ms turns ~55fps into ~9fps. */
+    fun shouldDropSoftwareOutput(earlyUs: Long, isLastBuffer: Boolean): Boolean =
+        !isLastBuffer && earlyUs < SOFTWARE_LATE_DROP_THRESHOLD_US
 }
 
 /** Protect only the beginning of the new presentation timeline. Preroll is still disposable. */

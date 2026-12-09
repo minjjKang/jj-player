@@ -166,7 +166,7 @@ internal class ExoPlayerEngine(
         private fun buildPlayer(context: Context, renderers: PlaybackRenderers = PlaybackRenderers(context)): BuiltPlayer {
             val loadControl = object : DefaultLoadControl(
                 DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-                1_000, 1_000, 25_000, 25_000, 16, 16, 32, 32,
+                5_000, 5_000, 25_000, 25_000, 16, 16, 500, 500,
                 C.LENGTH_UNSET, false, false, 60_000, true, emptyMap()
             ) {
                 private var cached = false
@@ -174,11 +174,11 @@ internal class ExoPlayerEngine(
                     parameters: LoadControl.Parameters, selections: Array<out ExoTrackSelection?>
                 ): Int {
                     cached = parameters.mediaSourceIsCached()
-                    return (if (cached) 6 else 12) * 1024 * 1024
+                    return (if (cached) 24 else 48) * 1024 * 1024
                 }
 
                 override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
-                    if (cached && parameters.bufferedDurationUs >= 4_000_000) return false
+                    if (cached && parameters.bufferedDurationUs >= 6_000_000) return false
                     return super.shouldContinueLoading(parameters)
                 }
 
@@ -248,7 +248,6 @@ internal class ExoPlayerEngine(
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
                 .experimentalSetParseAv1SampleDependencies(true)
-                .setEarlySchedulingThresholdUs(50_000L)
             if (Build.VERSION.SDK_INT >= 34) {
                 builder.experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             }
@@ -426,8 +425,14 @@ internal class ExoPlayerEngine(
                     isDecodeOnlyBuffer || bufferPresentationTimeUs < continuedFromUs, isLastBuffer, format)
             }
 
-            override fun shouldDropOutputBuffer(earlyUs: Long, elapsedRealtimeUs: Long, isLastBuffer: Boolean) =
-                !joinFrames.protectOutput(earlyUs) && super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
+            override fun shouldDropOutputBuffer(earlyUs: Long, elapsedRealtimeUs: Long, isLastBuffer: Boolean): Boolean {
+                if (joinFrames.protectOutput(earlyUs)) return false
+                val info = codecInfo
+                if (info != null && !info.hardwareAccelerated) {
+                    return SeekDecoderPolicy.shouldDropSoftwareOutput(earlyUs, isLastBuffer)
+                }
+                return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
+            }
 
             override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
                 super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
@@ -678,12 +683,19 @@ internal class ExoPlayerEngine(
     private var decoderName: String? = null
     private val sampler = PlaybackDiagnosticsSampler()
     private var lastSampleMs = 0L
+    private var liveHudVisible = false
     private var preferredAudio: Int? = null
     private var preferredText: Int? = null
 
+    fun setLiveHudVisible(visible: Boolean) {
+        if (liveHudVisible == visible) return
+        liveHudVisible = visible
+        if (visible) publish()
+    }
+
     private val tick = object : Runnable {
         override fun run() {
-            publish()
+            publish(periodic = true)
             val pages = cache
             if (pages != null && !scrubPlayback.isActive && player.isPlaying) {
                 val ranges = skipPrefetch.ranges(currentPositionMs(), player.duration, skipDeltaMs) { target ->
@@ -875,13 +887,15 @@ internal class ExoPlayerEngine(
         })
     }
 
-    private fun publish() {
+    private fun publish(periodic: Boolean = false) {
         if (state.value.uri == null || failurePositionMs != null) return
-        if (player.isPlaying) networkRecovery.onPlaybackTime(currentPositionMs())
+        val livePosMs = currentPositionMs()
+        if (player.isPlaying) networkRecovery.onPlaybackTime(livePosMs)
+        if (periodic && !liveHudVisible) return
         val format = player.videoFormat
         val now = SystemClock.elapsedRealtime()
         var diagnostics = state.value.diagnostics
-        if (now - lastSampleMs >= 1_000) {
+        if (liveHudVisible && now - lastSampleMs >= 1_000) {
             lastSampleMs = now
             val counts = player.videoDecoderCounters?.let {
                 it.ensureUpdated()
@@ -891,14 +905,21 @@ internal class ExoPlayerEngine(
                 ActiveVideoModules(decoderName, "ExoPlayer / SurfaceView"), null,
                 player.isPlaying, format?.frameRate?.takeIf { it > 0 }?.toDouble())
         }
+        val duration = player.duration.coerceAtLeast(0)
+        val playing = player.isPlaying
+        val seekable = player.isCurrentMediaItemSeekable
+        val buffering = player.playbackState == Player.STATE_BUFFERING
+        val ended = !scrubPlayback.isActive && player.playbackState == Player.STATE_ENDED
+        val meta = format?.let { f -> VideoTrackMeta(f.sampleMimeType, f.width, f.height,
+            (f.frameRate * 1000).roundToInt(), 1000) }
         mutableState.update {
             it.copy(
-                isPlaying = player.isPlaying, positionMs = currentPositionMs(),
-                durationMs = player.duration.coerceAtLeast(0), isSeekable = player.isCurrentMediaItemSeekable,
-                isBuffering = player.playbackState == Player.STATE_BUFFERING,
-                ended = !scrubPlayback.isActive && player.playbackState == Player.STATE_ENDED, diagnostics = diagnostics,
-                videoMeta = format?.let { f -> VideoTrackMeta(f.sampleMimeType, f.width, f.height,
-                    (f.frameRate * 1000).roundToInt(), 1000) }
+                isPlaying = playing,
+                positionMs = if (liveHudVisible || !playing) livePosMs else it.positionMs,
+                durationMs = duration, isSeekable = seekable,
+                isBuffering = buffering,
+                ended = ended, diagnostics = diagnostics,
+                videoMeta = meta
             )
         }
     }

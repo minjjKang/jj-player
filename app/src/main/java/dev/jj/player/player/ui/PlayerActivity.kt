@@ -76,7 +76,6 @@ import dev.jj.player.ui.icons.ScreenRotation
 import dev.jj.player.ui.icons.SkipNext
 import dev.jj.player.ui.icons.SkipPrevious
 import dev.jj.player.ui.icons.Subtitles
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,6 +105,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -453,12 +454,12 @@ class PlayerActivity : ComponentActivity() {
                         engine?.state?.value?.let(::persistCurrentState)
                     },
                     onSetAbStart = {
-                        uiAbStartMs = playerState.positionMs
+                        uiAbStartMs = engine?.currentPositionMs() ?: playerState.positionMs
                         if (uiAbEndMs != null && uiAbEndMs!! <= uiAbStartMs!!) uiAbEndMs = null
                     },
                     onSetAbEnd = {
                         val start = uiAbStartMs
-                        val cur = playerState.positionMs
+                        val cur = engine?.currentPositionMs() ?: playerState.positionMs
                         if (start == null) {
                             uiAbStartMs = 0L
                         }
@@ -951,8 +952,9 @@ class PlayerActivity : ComponentActivity() {
         val req = currentRequest
         if (req?.returnResult == true) {
             val st = engineFlow.value?.state?.value
+            val posMs = engineFlow.value?.currentPositionMs() ?: st?.positionMs ?: 0L
             val resultIntent = Intent().apply {
-                putExtra("position", (st?.positionMs ?: 0L).toInt())
+                putExtra("position", posMs.toInt())
                 putExtra("duration", (st?.durationMs ?: 0L).toInt())
                 putExtra("end_by", endBy)
             }
@@ -1082,12 +1084,13 @@ class PlayerActivity : ComponentActivity() {
         val resolvedTitle = uiResolvedTitle
             ?.takeIf { it.isNotBlank() && uri == currentRequest?.uri }
             ?: UriResolver.fallbackFileName(uri, state.title)
+        val livePositionMs = engineFlow.value?.currentPositionMs() ?: state.positionMs
         saveScope.launch {
             repository.saveProgress(
                 uri = uri,
                 title = resolvedTitle,
                 durationMs = state.durationMs,
-                positionMs = state.positionMs,
+                positionMs = livePositionMs,
                 decoderMode = state.requestedDecoderMode,
                 aspectMode = state.aspectMode,
                 audioTrackId = selectedAudio,
@@ -1237,7 +1240,11 @@ private fun PlayerGestureScreen(
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
 
-    var overlayVisible by remember { mutableStateOf(true) }
+    var overlayVisible by remember { mutableStateOf(false) }
+    val audioOnly = state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty()
+    LaunchedEffect(audioOnly) {
+        if (audioOnly) overlayVisible = true
+    }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockButton by remember { mutableStateOf(false) }
@@ -1272,6 +1279,10 @@ private fun PlayerGestureScreen(
     val showPlaybackOverlays = !inPipMode && !showSpeedPicker && !playbackPanelOpen
     val showControls = overlayVisible && !isLocked && showPlaybackOverlays
     val showSeekBar = !isLocked && showPlaybackOverlays && (overlayVisible || activeSeekHud != null)
+    val liveHudActive = showSeekBar || playbackPanel == PlaybackPanel.INFO || playbackPanel == PlaybackPanel.TOOLS
+    LaunchedEffect(engine, liveHudActive) {
+        engine?.setLiveHudVisible(liveHudActive)
+    }
     var seekBarWidthPx by remember { mutableIntStateOf(1) }
     var isScrubbing by remember(engine, state.uri) { mutableStateOf(false) }
     var wasPlayingBeforeScrub by remember(engine, state.uri) { mutableStateOf(false) }
@@ -1897,9 +1908,18 @@ private fun PlayerGestureScreen(
                 }
             }
 
-            if (showPlaybackOverlays && state.isBuffering) {
+            var showBufferingIndicator by remember { mutableStateOf(false) }
+            LaunchedEffect(showPlaybackOverlays, state.isBuffering) {
+                if (showPlaybackOverlays && state.isBuffering) {
+                    delay(350L)
+                    showBufferingIndicator = true
+                } else {
+                    showBufferingIndicator = false
+                }
+            }
+            if (showBufferingIndicator) {
                 val bufferingLabel = stringResource(R.string.buffering)
-                CircularProgressIndicator(
+                BufferingSpinner(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(if (showControls) 84.dp else 52.dp)
@@ -2427,6 +2447,30 @@ private fun PrecisionSeekBar(
                 drawRoundRect(Color.White, trackTop, trackSize, corner)
             }
         }
+    }
+}
+
+@Composable
+private fun BufferingSpinner(
+    modifier: Modifier = Modifier,
+    color: Color,
+    trackColor: Color
+) {
+    var startAngle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(50L)
+            startAngle = (startAngle + 18f) % 360f
+        }
+    }
+    Canvas(modifier = modifier) {
+        val strokePx = 4.dp.toPx()
+        val inset = strokePx / 2f
+        val arcSize = Size(size.width - strokePx, size.height - strokePx)
+        val topLeft = Offset(inset, inset)
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+        drawArc(trackColor, 0f, 360f, false, topLeft = topLeft, size = arcSize, style = stroke)
+        drawArc(color, startAngle, 90f, false, topLeft = topLeft, size = arcSize, style = stroke)
     }
 }
 

@@ -48,4 +48,11 @@ class SeekDecoderPolicyTest {
         }
         assertFalse(PlaybackAudioRenderer.canContinue(MimeTypes.AUDIO_MPEG, 14_500_000, 19_000_000))
     }
+
+    @Test fun softwareOutputDropToleratesTransientLatenessWithoutDroppingLastFrame() {
+        assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-30_001L, isLastBuffer = false))
+        assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-120_000L, isLastBuffer = false))
+        assertTrue(SeekDecoderPolicy.shouldDropSoftwareOutput(-120_001L, isLastBuffer = false))
+        assertFalse(SeekDecoderPolicy.shouldDropSoftwareOutput(-300_000L, isLastBuffer = true))
+    }
 }
