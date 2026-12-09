@@ -1,6 +1,6 @@
 # JJ Player 성능 벤치마크 및 KPI 가이드 (`docs/benchmark-kpi.md`)
 
-> 최종 갱신: 2026-12-06 · 기준 커밋: `df4d636` · 기준 엔진: Media3 ExoPlayer `1.11.1` + Native `libass` / libVLC `3.7.8` 폴백
+> 최종 갱신: 2026-12-09 · 기준 엔진: Media3 ExoPlayer `1.11.1` + NextLib FFmpeg 확장 + Native `libass`
 >
 > 이 문서는 JJ Player 성능 최적화 과정에서 정립한 실기기 벤치마크 방법론, 점수 산식, 기준선(Baseline / 경쟁 앱), 자동화 실행 스크립트([scripts/bench_scrub.py](../scripts/bench_scrub.py)), 그리고 향후 릴리스·리팩토링 시 지속적으로 적용할 KPI(Key Performance Indicator) 회귀 게이트를 정의합니다.
 >
@@ -12,8 +12,9 @@
 
 | 영역 | KPI 지표 | 기준선 (개선 전) | 경쟁 기준선 (Samsung Video) | 현재 실측 (`df4d636`) | 목표 (Target) | 회귀 차단 게이트 (Fail) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **라이브 스크러빙** | `SCRUB_SCORE` (12케이스 평균, 낮을수록 우수) | `996.82` (`301c8f8`) | — | **`49.97`** | `≤ 50.0` | `> 60.0` |
-| **라이브 스크러빙** | `LIVE_SCORE` / `EFF_SCORE` (SurfaceView 실프레임) | `968.40` | — | **`46.14`** | `≤ 48.0` | `> 58.0` |
+| **라이브 스크러빙** | `SCRUB_SCORE` (12케이스 평균, 낮을수록 우수) | `996.82` (`301c8f8`) | — | **`40.55`** (R2) | `≤ 50.0` | `> 60.0` |
+| **라이브 스크러빙** | `LIVE_SCORE` / `EFF_SCORE` (SurfaceView 실프레임) | `968.40` | — | **`37.75`** (R2) | `≤ 48.0` | `> 58.0` |
+| **탐색→재생 시작** | 다양성 코덱/GOP/HTTP 17케이스 `SEEK_START_SCORE` | `1,000.05` (`55755e0`) | — | **`254.64`** (`3.93×` 개선) | `≤ 300.0` | `> 400.0` |
 | **라이브 스크러빙** | 360p 전방 제스처 `med_gap` / `visual_lag` | `> 700 ms` | `15.5–16.0 ms` / — | **`9.0–10.0 ms`** / **`2.3–2.7 ms`** | `≤ 12 ms` / `≤ 5 ms` | `> 20 ms` / `> 15 ms` |
 | **라이브 스크러빙** | 4K H.264 (6s GOP) 전방 `distinct` / `med_gap` | `1–3장` / `> 700 ms` | `18장` / `57.0 ms` | **`31–32장`** / **`44.0–45.0 ms`** | `≥ 28장` / `≤ 48 ms` | `< 20장` / `> 60 ms` |
 | **라이브 스크러빙** | 손 뗀 후 재생 재개 (`resume_ms`, 12케이스 중앙값) | `96–500 ms` | — | **`37.0 ms`** (`0–66 ms`) | `≤ 60 ms` | `> 100 ms` |
@@ -114,7 +115,9 @@
 | **Hillclimb R2** (`2776067`) | 1ms `fastPollUntilMs` 렌더러 폴링, API 34+ `BUFFER_FLAG_DECODE_ONLY`, 빠른 커밋 핸드오프 | `71.76` | `66.10` | `66.10` | 전방 `~35`, 후방 병목 잔존 |
 | **Hillclimb R3** (`1312318`) | 지연시간 적응형 GOP 스케줄러(역방향 키프레임 기아 해소), 4K 디코드 지연 선행 예측 보정 | `50.00` | `46.23` | `46.23` | 삼성 플레이어 전 구간 상회 |
 | **Exact Seek** (`39f97bd`) | 정확 탐색 `fastPollUntilMs`, GOP 범위 캐시 워밍, `PlayerMessage` A-B 반복 | `53.77` | — | — | 회귀 게이트 이내 |
-| **Double-Tap Exact** (`df4d636`) | 더블탭 정확화 + 정확 탐색 500ms `KEY_OPERATING_RATE` 부스트 + 일시정지 flush 생략 | **`49.97`** | **`46.14`** | **`46.14`** | **최고 기록 갱신** |
+| **Double-Tap Exact** (`df4d636`) | 더블탭 정확화 + 정확 탐색 500ms `KEY_OPERATING_RATE` 부스트 + 일시정지 flush 생략 | `49.97` | `46.14` | `46.14` | 이전 최고 기록 |
+| **Seek-Start Hillclimb R1** (`99f5a2d`) | MP4/fMP4 AVC·HEVC 의존성 플래그 + MKV Annex-B 비참조 분류기 + API 31+ Async MediaCodec + 시크바 직접 탭 경로 + `ExactSeekBoost` + HTTP 2-스트라이프 + `LocalSeekReadAhead` + 정지 오디오 선복구 | `43.08` | `39.77` | `39.77` | `SEEK_START_SCORE` `1000.05 → 324.93` |
+| **Seek-Start Hillclimb R2** (Moonshot) | 재생 중 동일 GOP 무-플러시 전방 연속 탐색(`PlaybackAudioRenderer`+`DelayedTextRenderer`) + `1024fps` VPU 버스트 & `KEY_LOW_LATENCY=0` + HTTP 3-스트라이프 리드 워밍 + `SeekJoinFrames` 재개 프레임 보호 | **`40.55`** | **`37.75`** | **`37.75`** | **`SEEK_START_SCORE 254.64`** (`3.93×`, 1080p60 더블탭 `17.6×` 단축) |
 
 ### 3.6 최신 기준선 상세 성적표 (`df4d636`, 12/12 케이스)
 

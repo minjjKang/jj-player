@@ -31,10 +31,11 @@ internal class HttpPageCache(
     private val loading = mutableMapOf<Long, CompletableFuture<ByteArray>>()
     private val requestedAnchors = mutableSetOf<Long>()
     private val lock = Object()
-    private val readers = Executors.newFixedThreadPool(3)
+    private val readers = Executors.newFixedThreadPool(if (progressiveReadAhead) 4 else 3)
     private val background = Executors.newFixedThreadPool(if (progressiveReadAhead) 3 else 2)
     private var demandReads = 0
     private var demandRanges = 0
+    private var seekRanges = 0
     private var lastDemand = -1L
     private var closed = false
     private var validatorHeader: String? = null
@@ -73,14 +74,22 @@ internal class HttpPageCache(
             val budget = if (progressiveReadAhead && !scrubbing) MAX_SEEK_RANGE_PAGES else PREFETCH_PAGES
             val last = minOf(endPage, first + budget - 1, (length - 1) / PAGE_SIZE)
             val count = (last - first + 1).toInt()
-            val stripePages = if (progressiveReadAhead && count > PREFETCH_PAGES) (count + 1) / 2 else count
-            val readerLimit = if (progressiveReadAhead) 2 else 3
+            val striped = progressiveReadAhead && count > PREFETCH_PAGES
+            val lead = minOf(12, count / 3)
+            // Align the rear stripe to a sequential read window. Repeated warms keep the
+            // same boundaries even as the extractor consumes pages from the lead.
+            val rear = ((count + lead) / 2 / sequentialReadPages) * sequentialReadPages
             var cursor = first
             // Playback needs the startup GOP even if all three readers are still fetching headers.
             // Reserving it now lets the extractor join the same bounded request when it seeks.
-            while (cursor <= last && (startup || demandRanges < readerLimit)) {
+            while (cursor <= last && (startup || (if (striped) seekRanges else demandRanges) < 3)) {
                 if (!isPageAvailable(cursor)) {
-                    request(cursor, sequential = false, maxPages = minOf(stripePages, (last - cursor + 1).toInt()))
+                    val limit = when {
+                        striped && cursor < first + lead -> first + lead
+                        striped && cursor < first + rear -> first + rear
+                        else -> last + 1
+                    }
+                    request(cursor, sequential = false, maxPages = (limit - cursor).toInt(), seekRange = true)
                 }
                 cursor++
             }
@@ -98,7 +107,7 @@ internal class HttpPageCache(
             val cached = anchors[index] ?: pages[index]
             if (progressiveReadAhead && !scrubbing && newPage && demandRanges < 2 && (cached != null || index in loading)) {
                 // Start the next range while the reader consumes the tail of this one.
-                // The third reader stays available for a discontinuous seek.
+                // Leave capacity for a discontinuous seek.
                 val end = minOf(index + anchorPages, (length - 1) / PAGE_SIZE)
                 val missing = (index + 1..end).firstOrNull { it !in pages && it !in anchors && it !in loading }
                 if (missing != null) request(missing, sequential)
@@ -126,7 +135,8 @@ internal class HttpPageCache(
     private fun request(
         first: Long,
         sequential: Boolean,
-        maxPages: Int = if (sequential && !scrubbing) sequentialReadPages else randomReadPages
+        maxPages: Int = if (sequential && !scrubbing) sequentialReadPages else randomReadPages,
+        seekRange: Boolean = false
     ): CompletableFuture<ByteArray> {
         val result = CompletableFuture<ByteArray>()
         loading[first] = result
@@ -136,6 +146,7 @@ internal class HttpPageCache(
             loading[++last] = CompletableFuture()
         }
         demandRanges++
+        if (seekRange) seekRanges++
         readers.execute {
             try {
                 fetchPages(first, last)
@@ -146,6 +157,7 @@ internal class HttpPageCache(
             } finally {
                 synchronized(lock) {
                     demandRanges--
+                    if (seekRange) seekRanges--
                     if (demandRanges == 0) lock.notifyAll()
                 }
             }
