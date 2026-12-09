@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
@@ -18,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Rational
 import android.view.HapticFeedbackConstants
 import android.view.OrientationEventListener
@@ -242,9 +244,16 @@ class PlayerActivity : ComponentActivity() {
     private var uiShowPipPrompt by mutableStateOf(false)
     private var pendingPipPromptOnResume by mutableStateOf(false)
     private var pipPromptTriggeredByButton by mutableStateOf(false)
-    private var manualOrientationLock: Int? = null
-    private var deviceMatchedManualLock: Boolean = false
+    private lateinit var orientationController: PlayerOrientationController
     private var orientationListener: OrientationEventListener? = null
+    private var autoRotateObserverRegistered: Boolean = false
+    private val autoRotateObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (!::orientationController.isInitialized) return
+            orientationController.onSystemAutoRotateChanged(isSystemAutoRotateEnabled())
+                ?.let(::applyOrientationUpdate)
+        }
+    }
 
     private var uiResumePrompt by mutableStateOf<ResumePrompt?>(null)
     private var uiPreparedSubtitles by mutableStateOf<List<PreparedSubtitle>>(emptyList())
@@ -290,7 +299,8 @@ class PlayerActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        orientationController = PlayerOrientationController(isSystemAutoRotateEnabled())
+        requestedOrientation = orientationController.initialUpdate().requestedOrientation
 
         lifecycleScope.launch {
             while (true) {
@@ -540,7 +550,12 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (manualOrientationLock != null) orientationListener?.enable()
+        registerAutoRotateObserver()
+        if (::orientationController.isInitialized) {
+            orientationController.onSystemAutoRotateChanged(isSystemAutoRotateEnabled())
+                ?.let(::applyOrientationUpdate)
+            updateOrientationListener(orientationController.shouldListenToSensor())
+        }
         val engine = engineFlow.value
         val layout = attachedLayout
         if (engine != null && layout != null) {
@@ -564,7 +579,11 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        unregisterAutoRotateObserver()
         orientationListener?.disable()
+        if (::orientationController.isInitialized) {
+            orientationController.onSensorStopped()
+        }
         val engine = engineFlow.value
         if (engine != null) {
             persistCurrentState(engine.state.value)
@@ -598,6 +617,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         sleepTimerJob?.cancel()
         transientInfoJob?.cancel()
+        unregisterAutoRotateObserver()
         orientationListener?.disable()
         val engine = engineFlow.value
         if (engine != null) {
@@ -1090,48 +1110,62 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun toggleOneShotOrientation() {
-        if (manualOrientationLock != null) {
-            orientationListener?.disable()
-            manualOrientationLock = null
-            deviceMatchedManualLock = false
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-            showTransientInfo("기기 회전")
-        } else {
-            if (orientationListener == null) orientationListener = object : OrientationEventListener(this) {
-                override fun onOrientationChanged(orientation: Int) {
-                    if (orientation == ORIENTATION_UNKNOWN) return
-                    val sensorOri = classifySensorOrientation(orientation) ?: return
-                    val locked = manualOrientationLock ?: return
-                    if (sensorOri == locked) {
-                        deviceMatchedManualLock = true
-                    } else if (deviceMatchedManualLock) {
-                        manualOrientationLock = null
-                        deviceMatchedManualLock = false
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                        disable()
-                    }
-                }
-            }
-            orientationListener?.enable()
-            val currentOri = resources.configuration.orientation
-            if (currentOri == Configuration.ORIENTATION_LANDSCAPE) {
-                manualOrientationLock = Configuration.ORIENTATION_PORTRAIT
-                deviceMatchedManualLock = false
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                showTransientInfo("세로 전환")
-            } else {
-                manualOrientationLock = Configuration.ORIENTATION_LANDSCAPE
-                deviceMatchedManualLock = false
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                showTransientInfo("가로 전환")
-            }
+        orientationController.onSystemAutoRotateChanged(isSystemAutoRotateEnabled())
+            ?.let(::applyOrientationUpdate)
+        val update = orientationController.onToggleButton(resources.configuration.orientation)
+        applyOrientationUpdate(update)
+    }
+
+    private fun applyOrientationUpdate(update: PlayerOrientationController.Update) {
+        requestedOrientation = update.requestedOrientation
+        updateOrientationListener(update.listenToSensor)
+        val feedbackRes = when (update.feedback) {
+            PlayerOrientationController.Feedback.DEVICE_AUTO -> R.string.orientation_device_auto
+            PlayerOrientationController.Feedback.PORTRAIT -> R.string.orientation_portrait
+            PlayerOrientationController.Feedback.LANDSCAPE -> R.string.orientation_landscape
+            null -> null
+        }
+        if (feedbackRes != null) {
+            showTransientInfo(getString(feedbackRes))
         }
     }
 
-    private fun classifySensorOrientation(angle: Int): Int? = when {
-        angle >= 335 || angle <= 25 || angle in 155..205 -> Configuration.ORIENTATION_PORTRAIT
-        angle in 65..115 || angle in 245..295 -> Configuration.ORIENTATION_LANDSCAPE
-        else -> null
+    private fun updateOrientationListener(enabled: Boolean) {
+        if (enabled) {
+            if (orientationListener == null) {
+                orientationListener = object : OrientationEventListener(this) {
+                    override fun onOrientationChanged(orientation: Int) {
+                        orientationController.onSensorAngleChanged(orientation)
+                            ?.let(::applyOrientationUpdate)
+                    }
+                }
+            }
+            if (orientationListener?.canDetectOrientation() == true) {
+                orientationListener?.enable()
+            }
+        } else {
+            orientationListener?.disable()
+        }
+    }
+
+    private fun isSystemAutoRotateEnabled(): Boolean = runCatching {
+        Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+    }.getOrDefault(false)
+
+    private fun registerAutoRotateObserver() {
+        if (autoRotateObserverRegistered) return
+        contentResolver.registerContentObserver(
+            Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION),
+            false,
+            autoRotateObserver
+        )
+        autoRotateObserverRegistered = true
+    }
+
+    private fun unregisterAutoRotateObserver() {
+        if (!autoRotateObserverRegistered) return
+        contentResolver.unregisterContentObserver(autoRotateObserver)
+        autoRotateObserverRegistered = false
     }
 
     private fun showTransientInfo(msg: String) {

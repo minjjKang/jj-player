@@ -56,6 +56,9 @@
     <string name="next_frame">+1프레임</string>
     <string name="aspect_ratio">화면비</string>
     <string name="orientation_mode">화면 방향</string>
+    <string name="orientation_device_auto">기기 회전</string>
+    <string name="orientation_portrait">세로 전환</string>
+    <string name="orientation_landscape">가로 전환</string>
     <string name="lock_screen">화면 잠금</string>
     <string name="unlock_screen">잠금 해제</string>
     <string name="screen_locked_notice">화면이 잠겼습니다</string>
