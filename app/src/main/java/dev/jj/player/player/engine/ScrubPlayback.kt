@@ -11,6 +11,9 @@ internal class ScrubPlayback(
     private var resumeAfterScrub: Boolean? = null
     private var lastPreview: Pair<Long, Boolean>? = null
     private var fingerPositionMs: Long? = null
+    private var audioPrepared = false
+    var settledTargetMs: Long? = null
+        private set
     private var lastMoveMs = 0L
     private var rapidMotion = false
     private var velocity = 0.0
@@ -37,6 +40,7 @@ internal class ScrubPlayback(
         if (!isActive) return
         val preview = targetMs to fast
         if (lastPreview == preview) return
+        resumeScrubbing()
         lastPreview = preview
         seek(targetMs, fast)
     }
@@ -97,6 +101,8 @@ internal class ScrubPlayback(
         if (!isActive) return
         val previous = fingerPositionMs
         if (!snap && previous == targetMs) return
+        settledTargetMs = null
+        resumeScrubbing()
         fingerPositionMs = targetMs
         if (targetMs != previous) {
             val elapsedMs = (nowMs - lastMoveMs).coerceAtLeast(1L)
@@ -173,7 +179,25 @@ internal class ScrubPlayback(
     fun settle() {
         rapidMotion = false
         velocity = 0.0
-        fingerPositionMs?.let { preview(it, fast = false) }
+        fingerPositionMs?.let {
+            preview(it, fast = false)
+            if (willResume) settledTargetMs = it
+        }
+    }
+
+    fun prepareAudioIfSettled(frameMs: Long, frameDurationMs: Long) {
+        val target = settledTargetMs ?: return
+        if (!willResume || audioPrepared || lastPreview != (target to false) ||
+            kotlin.math.abs(frameMs - target) > frameDurationMs) return
+        audioPrepared = true
+        setScrubbing(false)
+    }
+
+    private fun resumeScrubbing() {
+        if (audioPrepared) {
+            audioPrepared = false
+            setScrubbing(true)
+        }
     }
 
     fun cancelResume() {
@@ -214,7 +238,9 @@ internal class ScrubPlayback(
         forwardBudgetMs = null
         submissions.clear()
         lastPreview = null
-        setScrubbing(false)
+        settledTargetMs = null
+        if (!audioPrepared) setScrubbing(false)
+        audioPrepared = false
         // Submit the exact final position after Media3 drains its queued preview seek.
         finalPositionMs?.let { seek(it, false) }
         if (resumePlayback && shouldResume) play()

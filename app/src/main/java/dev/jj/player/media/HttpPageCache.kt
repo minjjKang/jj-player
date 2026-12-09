@@ -70,13 +70,17 @@ internal class HttpPageCache(
             val first = startOffset / PAGE_SIZE
             // A container may expose only a cluster offset. Prime a normal random-read window there.
             val endPage = if (startup && startOffset == endOffset) first + randomReadPages - 1 else endOffset / PAGE_SIZE
-            val last = minOf(endPage, first + MAX_SEEK_RANGE_PAGES - 1, (length - 1) / PAGE_SIZE)
+            val budget = if (progressiveReadAhead && !scrubbing) MAX_SEEK_RANGE_PAGES else PREFETCH_PAGES
+            val last = minOf(endPage, first + budget - 1, (length - 1) / PAGE_SIZE)
+            val count = (last - first + 1).toInt()
+            val stripePages = if (progressiveReadAhead && count > PREFETCH_PAGES) (count + 1) / 2 else count
+            val readerLimit = if (progressiveReadAhead) 2 else 3
             var cursor = first
             // Playback needs the startup GOP even if all three readers are still fetching headers.
             // Reserving it now lets the extractor join the same bounded request when it seeks.
-            while (cursor <= last && (startup || demandRanges < 3)) {
+            while (cursor <= last && (startup || demandRanges < readerLimit)) {
                 if (!isPageAvailable(cursor)) {
-                    request(cursor, sequential = false, maxPages = (last - cursor + 1).toInt())
+                    request(cursor, sequential = false, maxPages = minOf(stripePages, (last - cursor + 1).toInt()))
                 }
                 cursor++
             }
@@ -166,7 +170,7 @@ internal class HttpPageCache(
         for (range in ranges.take(MAX_PREFETCH_RANGES)) {
             if (range.isEmpty() || range.last < 0L || range.first >= length) continue
             val first = range.first.coerceAtLeast(0L) / PAGE_SIZE
-            val last = minOf(range.last / PAGE_SIZE, first + MAX_SEEK_RANGE_PAGES - 1, lastPage)
+            val last = minOf(range.last / PAGE_SIZE, first + PREFETCH_PAGES - 1, lastPage)
             prefetchPages(first, last, pin = false)
         }
     }
@@ -304,7 +308,8 @@ internal class HttpPageCache(
     companion object {
         const val PAGE_SIZE = 128 * 1024
         private const val MAX_PREFETCH_RANGES = 8
-        private const val MAX_SEEK_RANGE_PAGES = 32
+        private const val PREFETCH_PAGES = 32
+        private const val MAX_SEEK_RANGE_PAGES = 200
         const val MAX_SEEK_RANGE_BYTES = MAX_SEEK_RANGE_PAGES * PAGE_SIZE
         private val RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
     }

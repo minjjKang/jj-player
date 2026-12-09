@@ -153,6 +153,7 @@ import dev.jj.player.player.gesture.GestureConfig
 import dev.jj.player.player.gesture.GestureController
 import dev.jj.player.player.gesture.GestureHudState
 import dev.jj.player.player.gesture.HapticCue
+import dev.jj.player.player.gesture.SeekBarPress
 import dev.jj.player.player.gesture.PlaybackSnapshot
 import dev.jj.player.player.gesture.PrecisionLevel
 import dev.jj.player.player.gesture.SeekBarPrecisionController
@@ -1330,6 +1331,10 @@ private fun PlayerGestureScreen(
                     revertSeekPreview(startPositionMs)
                 }
 
+                override fun onWarmSeekTarget(targetMs: Long) {
+                    if (latestState.isSeekable) engine?.warmSeekTarget(targetMs)
+                }
+
                 override fun onDoubleTapSeek(targetMs: Long): Long {
                     if (latestState.isSeekable) engine?.seekTo(targetMs, fast = false)
                     return targetMs
@@ -1727,6 +1732,11 @@ private fun PlayerGestureScreen(
                                 overlayInteractionTick++
                                 showRemainingTime = !showRemainingTime
                             },
+                            onSeekDown = { target ->
+                                overlayInteractionTick++
+                                engine?.warmSeekTarget(target)
+                            },
+                            onSeekTap = { target -> engine?.seekTo(target, fast = snapEnabled) },
                             onScrubStart = { startTarget ->
                                 overlayInteractionTick++
                                 seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
@@ -2120,6 +2130,8 @@ private fun BottomSeekBarContainer(
     canJump: Boolean,
     onJump: () -> Unit,
     onToggleRemainingTime: () -> Unit,
+    onSeekDown: (Long) -> Unit,
+    onSeekTap: (Long) -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
@@ -2169,6 +2181,8 @@ private fun BottomSeekBarContainer(
                 durationMs = durationMs,
                 canScrub = canScrub,
                 isSeeking = isScrubbing || activeSeekHud != null,
+                onSeekDown = onSeekDown,
+                onSeekTap = onSeekTap,
                 onScrubStart = onScrubStart,
                 onScrubMove = onScrubMove,
                 onScrubFinish = onScrubFinish,
@@ -2282,6 +2296,8 @@ private fun PrecisionSeekBar(
     durationMs: Long,
     canScrub: Boolean,
     isSeeking: Boolean,
+    onSeekDown: (Long) -> Unit,
+    onSeekTap: (Long) -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long, PrecisionLevel, Boolean) -> Unit,
     onScrubFinish: (Long) -> Unit,
@@ -2291,6 +2307,9 @@ private fun PrecisionSeekBar(
     val density = LocalDensity.current.density
     val barController = remember { SeekBarPrecisionController() }
     val latestDurationMs by rememberUpdatedState(durationMs)
+    var pressedTarget by remember { mutableStateOf<Long?>(null) }
+    val latestOnDown by rememberUpdatedState(onSeekDown)
+    val latestOnTap by rememberUpdatedState(onSeekTap)
     val latestOnStart by rememberUpdatedState(onScrubStart)
     val latestOnMove by rememberUpdatedState(onScrubMove)
     val latestOnFinish by rememberUpdatedState(onScrubFinish)
@@ -2298,7 +2317,7 @@ private fun PrecisionSeekBar(
 
     val trackBgColor = Color.White.copy(alpha = if (canScrub || isSeeking) 0.30f else 0.16f)
     val fraction = if (durationMs > 0L) {
-        (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        ((pressedTarget ?: positionMs).coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -2316,29 +2335,44 @@ private fun PrecisionSeekBar(
                     density = density,
                     durationMs = curDuration
                 )
-                latestOnStart(startTarget)
+                val press = SeekBarPress(startTarget, latestOnStart, latestOnTap, latestOnFinish, latestOnCancel)
+                pressedTarget = startTarget
+                latestOnDown(startTarget)
                 down.consume()
 
                 var finished = false
                 try {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = if (press.dragging) awaitPointerEvent() else {
+                            val remaining = down.uptimeMillis + SeekBarPress.HOLD_MS - android.os.SystemClock.uptimeMillis()
+                            withTimeoutOrNull(remaining.coerceAtLeast(1)) { awaitPointerEvent() }
+                        }
+                        if (event == null) {
+                            press.beginDrag()
+                            pressedTarget = null
+                            continue
+                        }
                         val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!pointer.pressed) {
                             if (pointer.isConsumed) break
                             finished = true
                             val update = barController.onMove(pointer.position.x, pointer.position.y)
-                            latestOnFinish(update.targetMs)
+                            press.release(update.targetMs)
                             break
                         }
+                        if (!press.dragging && (pointer.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                            pointer.consume()
+                            continue
+                        }
+                        press.beginDrag()
+                        pressedTarget = null
                         val update = barController.onMove(pointer.position.x, pointer.position.y)
                         latestOnMove(update.targetMs, update.precision, update.precisionChanged)
                         pointer.consume()
                     }
                 } finally {
-                    if (!finished) {
-                        latestOnCancel()
-                    }
+                    pressedTarget = null
+                    if (!finished) press.cancelPress()
                 }
             }
         }

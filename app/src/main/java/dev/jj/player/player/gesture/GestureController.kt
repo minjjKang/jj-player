@@ -90,6 +90,13 @@ class GestureController(
         isSecondTapCandidate = continuingDoubleTap || continuingChain
         if (!continuingChain) doubleTapPositionMs = snapshot.positionMs
         doubleTapDurationMs = snapshot.durationMs
+        if (!isSecondTapCandidate && config.enableDoubleTap && snapshot.durationMs > 0) {
+            val zone = tapZone(x)
+            if (zone != DoubleTapZone.CENTER) {
+                val delta = if (zone == DoubleTapZone.LEFT) -config.doubleTapSeekMs else config.doubleTapSeekMs
+                callback.onWarmSeekTarget((snapshot.positionMs + delta).coerceIn(0L, snapshot.durationMs))
+            }
+        }
 
         downX = x
         downY = y
@@ -277,17 +284,18 @@ class GestureController(
         }
     }
 
+    private fun tapZone(x: Float): DoubleTapZone = when {
+        x / viewWidth < config.doubleTapLeftRatio -> DoubleTapZone.LEFT
+        x / viewWidth > config.doubleTapRightRatio -> DoubleTapZone.RIGHT
+        else -> DoubleTapZone.CENTER
+    }
+
     private fun handleDoubleTapUp(x: Float) {
         if (toggledOverlayOnFirstTap) {
             toggledOverlayOnFirstTap = false
             callback.onRevertOverlayToggle()
         }
-        val ratioX = x / viewWidth
-        val zone = when {
-            ratioX < config.doubleTapLeftRatio -> DoubleTapZone.LEFT
-            ratioX > config.doubleTapRightRatio -> DoubleTapZone.RIGHT
-            else -> DoubleTapZone.CENTER
-        }
+        val zone = tapZone(x)
 
         if (zone == DoubleTapZone.CENTER) {
             resetToIdle()

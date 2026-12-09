@@ -83,13 +83,22 @@ internal class ScrubKeyframes(
         val start = points.first.position
         val maxSpan = HttpPageCache.MAX_SEEK_RANGE_BYTES - 1L
         val limit = start + minOf(maxSpan, Long.MAX_VALUE - start)
-        val end = if (points.first == points.second && timeUs > points.first.timeUs) {
-            // The final GOP has no following seek point. The cache clamps this range to EOF.
-            limit
-        } else {
-            points.second.position.coerceIn(start, limit)
+        val end = if (points.second.position > start) points.second.position else {
+            nextClusterOffset(current.map, timeUs, start) ?: limit
         }
-        return start..end
+        return start..end.coerceIn(start, limit)
+    }
+
+    internal fun nextClusterOffset(map: SeekMap, timeUs: Long, start: Long): Long? {
+        var low = timeUs
+        var high = map.durationUs
+        if (high <= low || map.getSeekPoints(high).second.position <= start) return null
+        // Several Matroska cues can share a cluster. Locate its successor in O(log duration).
+        while (high - low > 1) {
+            val mid = low + (high - low) / 2
+            if (map.getSeekPoints(mid).second.position > start) high = mid else low = mid
+        }
+        return map.getSeekPoints(high).second.position
     }
 
     fun sampleOffsets(): List<Long> {

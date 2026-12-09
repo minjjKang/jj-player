@@ -62,6 +62,7 @@ interface GestureCallback {
     fun onSeekPreview(targetMs: Long, precision: PrecisionLevel): Long
     fun onSeekCommit(targetMs: Long)
     fun onSeekCancel(startPositionMs: Long)
+    fun onWarmSeekTarget(targetMs: Long) = Unit
     fun onDoubleTapSeek(targetMs: Long): Long
     fun onVerticalGestureStart()
     fun onBrightnessChanged(level: Float)
