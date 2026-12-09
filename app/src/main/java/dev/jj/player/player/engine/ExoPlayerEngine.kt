@@ -481,6 +481,8 @@ internal class ExoPlayerEngine(
     @Volatile private var scrubFrame: ScrubFrame? = null
     private var observedFrame: ScrubFrame? = null
     @Volatile private var benchAwaitingResume = false
+    @Volatile private var benchSeekSeq = 0
+    @Volatile private var benchPostFramesRemaining = 0
     private var resumeOnForeground = false
     private val playbackRequested get() = if (scrubPlayback.isActive) scrubPlayback.willResume else player.playWhenReady
     private var decoderName: String? = null
@@ -522,9 +524,15 @@ internal class ExoPlayerEngine(
                 val now = SystemClock.elapsedRealtime()
                 if (benchScrubbing) {
                     Log.d("JJScrubBench", "frame pts=$ptsMs t=$now")
-                } else if (benchAwaitingResume) {
-                    benchAwaitingResume = false
-                    Log.d("JJScrubBench", "resumed pts=$ptsMs t=$now")
+                } else {
+                    if (benchAwaitingResume) {
+                        benchAwaitingResume = false
+                        Log.d("JJScrubBench", "resumed pts=$ptsMs t=$now")
+                    }
+                    if (benchPostFramesRemaining > 0) {
+                        benchPostFramesRemaining--
+                        Log.d("JJSeekStartBench", "frame seq=$benchSeekSeq pts=$ptsMs t=$now")
+                    }
                 }
             }
         }
@@ -582,6 +590,20 @@ internal class ExoPlayerEngine(
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 output?.requestAssFrame()
+                if (BuildConfig.DEBUG && benchPostFramesRemaining > 0) {
+                    Log.d(
+                        "JJSeekStartBench",
+                        "state seq=$benchSeekSeq playing=$isPlaying state=${player.playbackState} pos=${player.currentPosition} t=${SystemClock.elapsedRealtime()}"
+                    )
+                }
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (BuildConfig.DEBUG && benchPostFramesRemaining > 0) {
+                    Log.d(
+                        "JJSeekStartBench",
+                        "state seq=$benchSeekSeq playing=${player.isPlaying} state=$playbackState pos=${player.currentPosition} t=${SystemClock.elapsedRealtime()}"
+                    )
+                }
             }
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
@@ -1015,9 +1037,18 @@ internal class ExoPlayerEngine(
         if (!fast) {
             built.renderers.exactSeekBoostUntilMs = maxOf(built.renderers.exactSeekBoostUntilMs, now + 500L)
         }
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (BuildConfig.DEBUG && !scrubPlayback.isActive) {
+            val seq = ++benchSeekSeq
+            benchPostFramesRemaining = 12
+            Log.d(
+                "JJSeekStartBench",
+                "seek seq=$seq kind=direct target=$clamped fast=$fast playing=${player.playWhenReady} t=$now"
+            )
+        }
         val parameters = if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
         if (player.seekParameters != parameters) player.setSeekParameters(parameters)
-        player.seekTo(positionMs.coerceAtLeast(0L))
+        player.seekTo(clamped)
     }
     fun beginScrub() {
         endFrameStepScrub()
@@ -1066,9 +1097,18 @@ internal class ExoPlayerEngine(
         val sync = videoSyncSamples(target)?.nearestMs
         val position = if (snap) sync ?: target else target
         if (BuildConfig.DEBUG) {
+            val endNow = SystemClock.elapsedRealtime()
             benchScrubbing = false
             benchAwaitingResume = scrubPlayback.willResume
-            Log.d("JJScrubBench", "end target=$position t=${SystemClock.elapsedRealtime()}")
+            Log.d("JJScrubBench", "end target=$position t=$endNow")
+            if (scrubPlayback.willResume) {
+                val seq = ++benchSeekSeq
+                benchPostFramesRemaining = 12
+                Log.d(
+                    "JJSeekStartBench",
+                    "seek seq=$seq kind=scrub_end target=$position fast=$snap playing=true t=$endNow"
+                )
+            }
         }
         scrubPlayback.commit(position, sync, liveFrameMs.takeUnless { it == C.TIME_UNSET },
             SystemClock.elapsedRealtime(), currentPositionMs())
