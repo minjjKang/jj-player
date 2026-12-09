@@ -251,4 +251,59 @@ class HttpPageCacheTest {
                 requestedEnds.all { it <= size - 1 })
         }
     }
+
+    @Test
+    fun transientStreamTruncationRetriesRemainingPagesOnFreshConnection() {
+        val page = HttpPageCache.PAGE_SIZE
+        val size = page * 4
+        val attempts = ConcurrentLinkedQueue<Pair<IntRange, String?>>()
+        var failedOnce = false
+        val origin = URL(null, "http://127.0.0.1:57871/video.mkv", object : URLStreamHandler() {
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                private val bounds by lazy {
+                    val (start, end) = getRequestProperty("Range").removePrefix("bytes=").split('-')
+                    start.toInt()..end.toInt()
+                }
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = Unit
+                override fun getResponseCode() = HTTP_PARTIAL
+                override fun getHeaderField(name: String) =
+                    if (name == "Content-Range") "bytes ${bounds.first}-${bounds.last}/$size" else null
+                override fun getInputStream(): java.io.InputStream {
+                    attempts.add(bounds to getRequestProperty("Connection"))
+                    val full = ByteArray(bounds.last - bounds.first + 1) { ((bounds.first + it) / page).toByte() }
+                    if (!failedOnce && bounds.first == 0 && bounds.last >= page) {
+                        failedOnce = true
+                        return object : java.io.InputStream() {
+                            private var pos = 0
+                            override fun read(): Int {
+                                if (pos >= page + 16) throw java.net.ProtocolException("unexpected end of stream")
+                                return full[pos++].toInt() and 0xff
+                            }
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (pos >= page + 16) throw java.net.ProtocolException("unexpected end of stream")
+                                val count = minOf(len, page + 16 - pos)
+                                full.copyInto(b, off, pos, pos + count)
+                                pos += count
+                                return count
+                            }
+                        }
+                    }
+                    return full.inputStream()
+                }
+            }
+        })
+        HttpPageCache(origin, null, progressiveReadAhead = true, loopback = true).use { cache ->
+            assertEquals(0.toByte(), cache.page(0).first())
+            assertEquals(1.toByte(), cache.page(1).first())
+            assertEquals(3.toByte(), cache.page(3).first())
+            val list = attempts.toList()
+            assertEquals(2, list.size)
+            assertEquals(0 until 4 * page, list[0].first)
+            assertEquals(null, list[0].second)
+            assertEquals(page until 4 * page, list[1].first)
+            assertEquals("close", list[1].second)
+        }
+    }
 }

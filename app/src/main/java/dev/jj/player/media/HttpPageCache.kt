@@ -2,8 +2,11 @@ package dev.jj.player.media
 
 import java.io.Closeable
 import java.io.DataInputStream
+import java.io.EOFException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.ProtocolException
+import java.net.SocketException
 import java.net.URL
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -15,11 +18,13 @@ internal class HttpPageCache(
     private val userAgent: String?,
     private val referer: String? = null,
     private val progressiveReadAhead: Boolean = false,
-    private val windowPages: Int = if (progressiveReadAhead) 256 else 384
+    private val windowPages: Int = if (progressiveReadAhead) 256 else 384,
+    private val loopback: Boolean = false
 ) : Closeable {
     private val anchorPages = if (progressiveReadAhead) 4 else 2
     private val randomReadPages = if (progressiveReadAhead) 4 else 1
     private val sequentialReadPages = if (progressiveReadAhead) 8 else 4
+    private val maxSeekConcurrency = if (loopback) 2 else 3
     private val anchorCapacity = 64 * anchorPages
     private val pages = object : LinkedHashMap<Long, ByteArray>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > windowPages
@@ -31,8 +36,8 @@ internal class HttpPageCache(
     private val loading = mutableMapOf<Long, CompletableFuture<ByteArray>>()
     private val requestedAnchors = mutableSetOf<Long>()
     private val lock = Object()
-    private val readers = Executors.newFixedThreadPool(if (progressiveReadAhead) 4 else 3)
-    private val background = Executors.newFixedThreadPool(if (progressiveReadAhead) 3 else 2)
+    private val readers = Executors.newFixedThreadPool(if (loopback) 2 else if (progressiveReadAhead) 4 else 3)
+    private val background = Executors.newFixedThreadPool(if (loopback) 1 else if (progressiveReadAhead) 3 else 2)
     private var demandReads = 0
     private var demandRanges = 0
     private var seekRanges = 0
@@ -56,7 +61,7 @@ internal class HttpPageCache(
 
     fun warmSeek(offset: Long) {
         synchronized(lock) {
-            if (closed || offset !in 0 until length || demandRanges >= 3) return
+            if (closed || offset !in 0 until length || demandRanges >= maxSeekConcurrency) return
             val first = offset / PAGE_SIZE
             val end = minOf(first + randomReadPages - 1, (length - 1) / PAGE_SIZE)
             val missing = (first..end).firstOrNull { it !in anchors && it !in pages && it !in loading }
@@ -74,15 +79,15 @@ internal class HttpPageCache(
             val budget = if (progressiveReadAhead && !scrubbing) MAX_SEEK_RANGE_PAGES else PREFETCH_PAGES
             val last = minOf(endPage, first + budget - 1, (length - 1) / PAGE_SIZE)
             val count = (last - first + 1).toInt()
-            val striped = progressiveReadAhead && count > PREFETCH_PAGES
+            val striped = progressiveReadAhead && !loopback && count > PREFETCH_PAGES
             val lead = minOf(12, count / 3)
             // Align the rear stripe to a sequential read window. Repeated warms keep the
             // same boundaries even as the extractor consumes pages from the lead.
             val rear = ((count + lead) / 2 / sequentialReadPages) * sequentialReadPages
             var cursor = first
-            // Playback needs the startup GOP even if all three readers are still fetching headers.
+            // Playback needs the startup GOP even if all readers are still fetching headers.
             // Reserving it now lets the extractor join the same bounded request when it seeks.
-            while (cursor <= last && (startup || (if (striped) seekRanges else demandRanges) < 3)) {
+            while (cursor <= last && (startup || (if (striped) seekRanges else demandRanges) < maxSeekConcurrency)) {
                 if (!isPageAvailable(cursor)) {
                     val limit = when {
                         striped && cursor < first + lead -> first + lead
@@ -149,7 +154,7 @@ internal class HttpPageCache(
         if (seekRange) seekRanges++
         readers.execute {
             try {
-                fetchPages(first, last)
+                fetchPagesWithRetry(first, last)
             } catch (failure: Exception) {
                 synchronized(lock) {
                     for (index in first..last) loading.remove(index)?.completeExceptionally(failure)
@@ -194,7 +199,7 @@ internal class HttpPageCache(
             while (cursor <= last) {
                 val range = synchronized(lock) {
                     try {
-                        while (!closed && (demandReads > 0 || (!progressiveReadAhead && demandRanges > 0))) lock.wait()
+                        while (!closed && (demandReads > 0 || demandRanges > 0)) lock.wait()
                     } catch (_: InterruptedException) {
                         return@execute
                     }
@@ -212,7 +217,7 @@ internal class HttpPageCache(
                     cursor..end
                 }
                 try {
-                    fetchPages(range.first, range.last, allowAnchors = pin)
+                    fetchPagesWithRetry(range.first, range.last, allowAnchors = pin)
                 } catch (failure: Exception) {
                     synchronized(lock) {
                         for (index in range) loading.remove(index)?.completeExceptionally(failure)
@@ -233,7 +238,31 @@ internal class HttpPageCache(
         return size
     }
 
-    private fun fetchPages(firstPage: Long, lastPage: Long, allowAnchors: Boolean = true) {
+    private fun fetchPagesWithRetry(firstPage: Long, lastPage: Long, allowAnchors: Boolean = true) {
+        var nextPage = firstPage
+        var retried = false
+        while (nextPage <= lastPage) {
+            try {
+                nextPage = fetchPages(nextPage, lastPage, allowAnchors, forceFreshConnection = retried)
+            } catch (failure: Exception) {
+                if (retried || closed || !isTransientStreamError(failure)) throw failure
+                retried = true
+                synchronized(lock) {
+                    while (nextPage <= lastPage && nextPage !in loading) nextPage++
+                }
+            }
+        }
+    }
+
+    private fun isTransientStreamError(error: Exception) =
+        error is ProtocolException || error is EOFException || error is SocketException
+
+    private fun fetchPages(
+        firstPage: Long,
+        lastPage: Long,
+        allowAnchors: Boolean = true,
+        forceFreshConnection: Boolean = false
+    ): Long {
         val start = firstPage * PAGE_SIZE
         val lastOffset = lastPage * PAGE_SIZE
         val rawEnd = lastOffset + minOf(PAGE_SIZE - 1L, Long.MAX_VALUE - lastOffset)
@@ -241,12 +270,14 @@ internal class HttpPageCache(
         val end = if (knownLength > 0) minOf(rawEnd, knownLength - 1) else rawEnd
         if (start > end) throw IOException("Position past end of media")
         val http = url.openConnection() as HttpURLConnection
+        var nextPage = firstPage
         try {
             http.instanceFollowRedirects = false
             http.useCaches = false
             http.connectTimeout = 5000
             http.readTimeout = 10000
             http.setRequestProperty("Range", "bytes=$start-$end")
+            if (forceFreshConnection) http.setRequestProperty("Connection", "close")
             referer?.let { http.setRequestProperty("Referer", it) }
             http.setRequestProperty("Accept-Encoding", "identity")
             userAgent?.let { http.setRequestProperty("User-Agent", it) }
@@ -292,6 +323,7 @@ internal class HttpPageCache(
                         loading.remove(index)?.complete(bytes)
                         if (loading.isEmpty()) lock.notifyAll()
                     }
+                    nextPage = index + 1
                 }
                 synchronized(lock) {
                     for (index in receivedLastPage + 1..lastPage) {
@@ -299,9 +331,19 @@ internal class HttpPageCache(
                     }
                 }
             }
-            if (respEnd != last) http.disconnect()
+            if (respEnd != last || forceFreshConnection) http.disconnect()
+            return lastPage + 1
         } catch (failure: Exception) {
             http.disconnect()
+            if (nextPage > firstPage && isTransientStreamError(failure)) {
+                // Keep progress by rethrowing with partially completed pages already cached;
+                // the caller resumes from the first page still present in loading.
+                synchronized(lock) {
+                    var pending = nextPage
+                    while (pending <= lastPage && pending !in loading) pending++
+                    if (pending > lastPage) return lastPage + 1
+                }
+            }
             throw failure
         }
     }

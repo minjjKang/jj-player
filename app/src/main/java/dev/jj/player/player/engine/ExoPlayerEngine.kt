@@ -154,7 +154,13 @@ internal class ExoPlayerEngine(
             if (manifestMimeType != null || uri.scheme !in setOf("http", "https") || uri.userInfo != null ||
                 extension !in setOf("mp4", "m4v", "mov", "mkv", "webm")
             ) return null
-            return HttpPageCache(URL(uri.toString()), agent, referer, progressiveReadAhead = true)
+            return HttpPageCache(
+                URL(uri.toString()),
+                agent,
+                referer,
+                progressiveReadAhead = true,
+                loopback = NetworkReadRecovery.isLoopbackHost(uri.host)
+            )
         }
         @OptIn(ExperimentalApi::class)
         private fun buildPlayer(context: Context, renderers: PlaybackRenderers = PlaybackRenderers(context)): BuiltPlayer {
@@ -612,6 +618,15 @@ internal class ExoPlayerEngine(
     private var swAttempted = false
     private var failurePositionMs: Long? = null
     private val reconnect = Runnable { reloadMediaSourcePreservingPosition(forceDecoderReinit = true) }
+    private val startAnchorPrefetch = Runnable {
+        val pages = cache ?: return@Runnable
+        if (prefetched || scrubPlayback.isActive || !player.isPlaying) return@Runnable
+        val offsets = keyframes.sampleOffsets()
+        if (offsets.isNotEmpty()) {
+            prefetched = true
+            pages.prefetch(offsets)
+        }
+    }
     private var retryWithoutPageCache: (() -> Unit)? = null
     private val scrubPlayback = ScrubPlayback(
         pause = { player.pause() },
@@ -755,12 +770,17 @@ internal class ExoPlayerEngine(
                 if (uri?.scheme in setOf("http", "https", "rtsp") && PlaybackRecovery.isTransientIo(error)) {
                     val position = networkRecovery.resumePosition(recoveryPosition(), state.value.durationMs)
                     val attempt = networkRecovery.nextAttempt(position)
+                    val loopback = NetworkReadRecovery.isLoopbackHost(uri?.host)
                     if (attempt != null) {
                         failurePositionMs = attempt.positionMs
                         mutableState.update { it.copy(isPlaying = false, isBuffering = true, positionMs = attempt.positionMs) }
                         notice(R.string.network_playback_reconnecting, attempt.number, NetworkReadRecovery.MAX_ATTEMPTS)
                         handler.removeCallbacks(reconnect)
-                        handler.postDelayed(reconnect, attempt.delayMs(NetworkReadRecovery.isLoopbackHost(uri?.host)))
+                        handler.postDelayed(reconnect, attempt.delayMs(loopback))
+                        return
+                    }
+                    if (loopback) {
+                        fail(context.getString(R.string.loopback_stream_interrupted, error.errorCodeName))
                         return
                     }
                 }
@@ -799,12 +819,11 @@ internal class ExoPlayerEngine(
                 built.renderers.startupBoost.finish()
                 if (!firstFrame.value) abRepeat?.let { warmSeekGop(it.first) }
                 firstFrame.value = true
-                if (!prefetched && cache != null) {
-                    val offsets = keyframes.sampleOffsets()
-                    if (offsets.isNotEmpty()) {
-                        prefetched = true
-                        cache?.prefetch(offsets)
-                    }
+                val isLoopback = NetworkReadRecovery.isLoopbackHost(state.value.uri?.host)
+                if (!prefetched && cache != null && !isLoopback) {
+                    // Defer full-file anchor prefetch so initial playback and SW decode stabilize first.
+                    handler.removeCallbacks(startAnchorPrefetch)
+                    handler.postDelayed(startAnchorPrefetch, 2_500L)
                 }
             }
             override fun onEvents(player: Player, events: Player.Events) = publish()
@@ -1623,6 +1642,7 @@ internal class ExoPlayerEngine(
 
     override fun stop() {
         localSeekReadAhead.cancel()
+        handler.removeCallbacks(startAnchorPrefetch)
         handler.removeCallbacks(reconnect)
         handler.removeCallbacks(switchDecoder)
         switchPending = false

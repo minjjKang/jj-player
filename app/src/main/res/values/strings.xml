@@ -164,4 +164,5 @@
     <string name="unsupported_video">이 영상의 비디오 형식을 디코딩할 수 없습니다.</string>
     <string name="unsupported_subtitles">지원하지 않는 외부 자막을 건너뛰었습니다.</string>
     <string name="playback_failure">재생 중 오류가 발생했습니다 (%1$s).</string>
+    <string name="loopback_stream_interrupted">로컬 스트리밍 앱 연결이 끊어졌습니다. 파일 탐색기(예: Solid Explorer)의 배터리 설정을 \'제한 없음\'으로 변경해 주세요 (%1$s).</string>
 </resources>
