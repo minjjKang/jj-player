@@ -1,17 +1,35 @@
 package dev.jj.player.media
 
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import java.io.File
+
+internal fun hasAllFilesPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+internal fun Activity.openAllFilesPermissionSettings() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { startActivity(intent) }.onFailure {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    }
+}
 
 object UriResolver {
 
-    private val deviceVolumes = setOf("internal", "external", "external_primary")
     private val docIdPrefixRegex = Regex("^[A-Za-z0-9._-]+:")
     private val fileExtensionRegex = Regex(".+\\.[A-Za-z0-9]{2,5}$")
 
@@ -110,15 +128,6 @@ object UriResolver {
                 }
             }
         }.getOrNull()
-    }
-
-    fun isOnDeviceStorage(uri: Uri): Boolean {
-        if (uri.scheme != "content") return uri.scheme == "file"
-        return when (uri.authority) {
-            "com.android.externalstorage.documents" -> true
-            "media" -> uri.pathSegments.firstOrNull() in deviceVolumes
-            else -> false
-        }
     }
 
     fun resolveLocalFile(context: Context, uri: Uri): File? {

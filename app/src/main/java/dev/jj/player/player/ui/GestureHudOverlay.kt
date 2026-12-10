@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jj.player.R
@@ -58,31 +60,22 @@ fun BoxScope.GestureHudOverlay(
         is GestureHudState.Brightness -> {
             val isAuto = hudState.level < 0f
             val pct = if (isAuto) 0 else (hudState.level * 100f).roundToInt().coerceIn(0, 100)
-            VerticalGestureBar(
+            VerticalGestureHud(
                 icon = Icons.Filled.BrightnessHigh,
                 fraction = if (isAuto) 0f else hudState.level.coerceIn(0f, 1f),
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .safeDrawingPadding()
-                    .padding(start = 18.dp)
-            )
-            GestureReadout(
                 label = if (isAuto) stringResource(R.string.brightness_auto) else "$pct",
-                modifier = Modifier.align(Alignment.Center)
+                barModifier = Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 18.dp)
             )
         }
 
         is GestureHudState.Volume -> {
             val pct = (hudState.level * 100f).roundToInt().coerceIn(0, 200)
-            VerticalGestureBar(
+            VerticalGestureHud(
                 icon = Icons.AutoMirrored.Filled.VolumeUp,
                 fraction = (hudState.level / 2f).coerceIn(0f, 1f),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .safeDrawingPadding()
-                    .padding(end = 18.dp)
+                label = "$pct",
+                barModifier = Modifier.align(Alignment.CenterEnd).safeDrawingPadding().padding(end = 18.dp)
             )
-            GestureReadout(label = "$pct", modifier = Modifier.align(Alignment.Center))
         }
 
         is GestureHudState.DoubleTapSeek -> {
@@ -107,91 +100,52 @@ fun BoxScope.GestureHudOverlay(
             }
         }
 
-        is GestureHudState.LongPressSpeed -> {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 52.dp)
-                    .playerOverlayPill(fillAlpha = 0.45f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FastForward,
-                        contentDescription = null,
-                        tint = Color.White
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.1fx", hudState.rate),
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall.merge(JJTabularStyle)
-                    )
-                }
-            }
-        }
+        is GestureHudState.LongPressSpeed -> IconLabelHudPill(
+            icon = Icons.Filled.FastForward,
+            label = String.format(Locale.US, "%.1fx", hudState.rate),
+            textStyle = MaterialTheme.typography.titleSmall.merge(JJTabularStyle),
+            horizontalPadding = 16.dp,
+            verticalPadding = 8.dp,
+            spacing = 6.dp,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp)
+        )
 
-        is GestureHudState.Zoom -> {
-            Box(modifier = Modifier.align(Alignment.Center).playerOverlayPill(fillAlpha = 0.45f)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ZoomIn,
-                        contentDescription = null,
-                        tint = Color.White
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.2fx", hudState.scale),
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium.merge(JJTabularStyle)
-                    )
-                }
-            }
-        }
+        is GestureHudState.Zoom -> IconLabelHudPill(
+            icon = Icons.Filled.ZoomIn,
+            label = String.format(Locale.US, "%.2fx", hudState.scale),
+            textStyle = MaterialTheme.typography.titleMedium.merge(JJTabularStyle),
+            horizontalPadding = 18.dp,
+            verticalPadding = 10.dp,
+            spacing = 8.dp,
+            modifier = Modifier.align(Alignment.Center)
+        )
 
         null -> Unit
     }
 
     if (showUnlockButton) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .safeDrawingPadding()
-                .padding(start = 24.dp, bottom = 36.dp)
-                .playerOverlayPill(fillAlpha = 0.45f)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onUnlock)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.LockOpen,
-                contentDescription = null,
-                tint = Color.White
-            )
-            Text(
-                text = stringResource(R.string.unlock_screen),
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge
-            )
-        }
+        IconLabelHudPill(
+            icon = Icons.Filled.LockOpen,
+            label = stringResource(R.string.unlock_screen),
+            textStyle = MaterialTheme.typography.labelLarge,
+            horizontalPadding = 14.dp,
+            verticalPadding = 8.dp,
+            spacing = 4.dp,
+            onClick = onUnlock,
+            modifier = Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(start = 24.dp, bottom = 36.dp)
+        )
     }
 }
 
 @Composable
-private fun VerticalGestureBar(
+private fun BoxScope.VerticalGestureHud(
     icon: ImageVector,
     fraction: Float,
-    modifier: Modifier = Modifier
+    label: String,
+    barModifier: Modifier
 ) {
     Box(
-        modifier = modifier
+        modifier = barModifier
             .width(42.dp)
             .height(240.dp)
             .clip(CircleShape)
@@ -213,16 +167,39 @@ private fun VerticalGestureBar(
             modifier = Modifier.padding(bottom = 12.dp).size(24.dp)
         )
     }
-}
-
-@Composable
-private fun GestureReadout(label: String, modifier: Modifier = Modifier) {
     Text(
         text = label,
-        modifier = modifier,
+        modifier = Modifier.align(Alignment.Center),
         color = Color.White,
         style = MaterialTheme.typography.displaySmall.merge(JJTabularStyle).copy(shadow = playerOverlayTextShadow),
         fontSize = 38.sp,
         fontWeight = FontWeight.Light
     )
+}
+
+@Composable
+private fun IconLabelHudPill(
+    icon: ImageVector,
+    label: String,
+    textStyle: TextStyle,
+    horizontalPadding: Dp,
+    verticalPadding: Dp,
+    spacing: Dp,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .playerOverlayPill(fillAlpha = 0.45f)
+            .then(
+                if (onClick != null) Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+                else Modifier
+            )
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = Color.White)
+        Text(text = label, color = Color.White, style = textStyle)
+    }
 }

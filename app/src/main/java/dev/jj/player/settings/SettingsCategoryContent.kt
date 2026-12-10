@@ -26,35 +26,55 @@ import dev.jj.player.ui.theme.JJDarkColors
 import dev.jj.player.ui.theme.JJSecondaryButton
 import dev.jj.player.ui.theme.JJTheme
 
+private class SettingsRowsScope(
+    private val onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    private val onChoice: (ActiveChoiceDialog) -> Unit
+) {
+    @Composable
+    fun choice(title: String, summary: String, dialog: ActiveChoiceDialog) {
+        ClickableSettingRow(title = title, summary = summary, onClick = { onChoice(dialog) })
+    }
+
+    @Composable
+    fun toggle(
+        title: String,
+        checked: Boolean,
+        summary: String? = null,
+        update: AppSettings.(Boolean) -> AppSettings
+    ) {
+        SwitchSettingRow(
+            title = title,
+            summary = summary,
+            checked = checked,
+            onCheckedChange = { v -> onUpdate { it.update(v) } }
+        )
+    }
+}
+
+@Composable
+private inline fun settingsRows(
+    noinline onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    noinline onChoice: (ActiveChoiceDialog) -> Unit,
+    content: @Composable SettingsRowsScope.() -> Unit
+) {
+    SettingsRowsScope(onUpdate, onChoice).content()
+}
+
 @Composable
 internal fun DecoderSettingsContent(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit,
     onInspectCodecs: () -> Unit
-) {
-    ClickableSettingRow(
-        title = "기본 디코더",
-        summary = DecoderMode.fromNameOrDefault(settings.defaultDecoderMode).label,
-        onClick = { onChoice(ActiveChoiceDialog.DECODER_MODE) }
-    )
-    SwitchSettingRow(
-        title = "파일별 디코더·상태 기억",
-        summary = "마지막 디코더·화면비·자막 싱크·트랙을 파일마다 저장",
-        checked = settings.rememberPerFileState,
-        onCheckedChange = { v -> onUpdate { it.copy(rememberPerFileState = v) } }
-    )
-    SwitchSettingRow(
-        title = "HW 실패 시 SW 자동 전환",
-        summary = "하드웨어 디코더 오류 시 자동으로 SW 재시도",
-        checked = settings.autoSwFallback,
-        onCheckedChange = { v -> onUpdate { it.copy(autoSwFallback = v) } }
-    )
-    ClickableSettingRow(
-        title = stringResource(R.string.codec_inspector_btn),
-        summary = "하드웨어/소프트웨어 디코더 지원 목록 조회",
-        onClick = onInspectCodecs
-    )
+) = settingsRows(onUpdate, onChoice) {
+    choice("기본 디코더", DecoderMode.fromNameOrDefault(settings.defaultDecoderMode).label, ActiveChoiceDialog.DECODER_MODE)
+    toggle("파일별 디코더·상태 기억", settings.rememberPerFileState, "마지막 디코더·화면비·자막 싱크·트랙을 파일마다 저장") {
+        copy(rememberPerFileState = it)
+    }
+    toggle("HW 실패 시 SW 자동 전환", settings.autoSwFallback, "하드웨어 디코더 오류 시 자동으로 SW 재시도") {
+        copy(autoSwFallback = it)
+    }
+    ClickableSettingRow(stringResource(R.string.codec_inspector_btn), "하드웨어/소프트웨어 디코더 지원 목록 조회", onClick = onInspectCodecs)
 }
 
 @Composable
@@ -62,23 +82,12 @@ internal fun AudioSettingsContent(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit
-) {
-    ClickableSettingRow(
-        title = stringResource(R.string.audio_language),
-        summary = settingsLanguageLabel(settings.audioLanguage),
-        onClick = { onChoice(ActiveChoiceDialog.AUDIO_LANGUAGE) }
-    )
-    SwitchSettingRow(
-        title = "볼륨 부스트 허용",
-        summary = "시스템 최대 볼륨 초과 시 소프트웨어 증폭 사용",
-        checked = settings.enableVolumeBoost,
-        onCheckedChange = { v -> onUpdate { it.copy(enableVolumeBoost = v) } }
-    )
-    ClickableSettingRow(
-        title = "최대 볼륨 부스트",
-        summary = "${settings.maxBoostPercent}%",
-        onClick = { onChoice(ActiveChoiceDialog.MAX_BOOST) }
-    )
+) = settingsRows(onUpdate, onChoice) {
+    choice(stringResource(R.string.audio_language), settingsLanguageLabel(settings.audioLanguage), ActiveChoiceDialog.AUDIO_LANGUAGE)
+    toggle("볼륨 부스트 허용", settings.enableVolumeBoost, "시스템 최대 볼륨 초과 시 소프트웨어 증폭 사용") {
+        copy(enableVolumeBoost = it)
+    }
+    choice("최대 볼륨 부스트", "${settings.maxBoostPercent}%", ActiveChoiceDialog.MAX_BOOST)
 }
 
 @Composable
@@ -86,68 +95,26 @@ internal fun GestureSettingsContent(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit
-) {
-    SwitchSettingRow(
-        title = stringResource(R.string.swipe_seek),
-        summary = stringResource(R.string.swipe_seek_summary),
-        checked = settings.enableSwipeSeek,
-        onCheckedChange = { v -> onUpdate { it.copy(enableSwipeSeek = v) } }
+) = settingsRows(onUpdate, onChoice) {
+    toggle(stringResource(R.string.swipe_seek), settings.enableSwipeSeek, stringResource(R.string.swipe_seek_summary)) {
+        copy(enableSwipeSeek = it)
+    }
+    choice(
+        stringResource(R.string.swipe_seek_ratio),
+        stringResource(R.string.swipe_seek_ratio_value, settings.swipeSeekRatio.numerator, settings.swipeSeekRatio.denominator),
+        ActiveChoiceDialog.SWIPE_SEEK_RATIO
     )
-    ClickableSettingRow(
-        title = stringResource(R.string.swipe_seek_ratio),
-        summary = stringResource(
-            R.string.swipe_seek_ratio_value,
-            settings.swipeSeekRatio.numerator,
-            settings.swipeSeekRatio.denominator
-        ),
-        onClick = { onChoice(ActiveChoiceDialog.SWIPE_SEEK_RATIO) }
-    )
-    SwitchSettingRow(
-        title = stringResource(R.string.fast_scrub_playback),
-        summary = stringResource(R.string.fast_scrub_playback_summary),
-        checked = settings.fastScrubPlayback,
-        onCheckedChange = { v -> onUpdate { it.copy(fastScrubPlayback = v) } }
-    )
-    SwitchSettingRow(
-        title = "좌측 상하 밝기 조절",
-        checked = settings.enableBrightnessGesture,
-        onCheckedChange = { v -> onUpdate { it.copy(enableBrightnessGesture = v) } }
-    )
-    SwitchSettingRow(
-        title = "우측 상하 볼륨 조절",
-        checked = settings.enableVolumeGesture,
-        onCheckedChange = { v -> onUpdate { it.copy(enableVolumeGesture = v) } }
-    )
-    SwitchSettingRow(
-        title = "더블탭 탐색 / 재생·일시정지",
-        checked = settings.enableDoubleTapGesture,
-        onCheckedChange = { v -> onUpdate { it.copy(enableDoubleTapGesture = v) } }
-    )
-    ClickableSettingRow(
-        title = "더블탭 점프 간격",
-        summary = "${settings.doubleTapSeekSeconds}초",
-        onClick = { onChoice(ActiveChoiceDialog.DOUBLE_TAP_SEC) }
-    )
-    SwitchSettingRow(
-        title = "길게 눌러 일시 배속",
-        checked = settings.enableLongPressSpeed,
-        onCheckedChange = { v -> onUpdate { it.copy(enableLongPressSpeed = v) } }
-    )
-    ClickableSettingRow(
-        title = "길게 누르기 배속 값",
-        summary = "${settings.longPressSpeed}x",
-        onClick = { onChoice(ActiveChoiceDialog.LONG_PRESS_SPEED) }
-    )
-    SwitchSettingRow(
-        title = "핀치 줌 및 팬",
-        checked = settings.enablePinchZoom,
-        onCheckedChange = { v -> onUpdate { it.copy(enablePinchZoom = v) } }
-    )
-    SwitchSettingRow(
-        title = "제스처 햅틱 피드백",
-        checked = settings.enableHaptics,
-        onCheckedChange = { v -> onUpdate { it.copy(enableHaptics = v) } }
-    )
+    toggle(stringResource(R.string.fast_scrub_playback), settings.fastScrubPlayback, stringResource(R.string.fast_scrub_playback_summary)) {
+        copy(fastScrubPlayback = it)
+    }
+    toggle("좌측 상하 밝기 조절", settings.enableBrightnessGesture) { copy(enableBrightnessGesture = it) }
+    toggle("우측 상하 볼륨 조절", settings.enableVolumeGesture) { copy(enableVolumeGesture = it) }
+    toggle("더블탭 탐색 / 재생·일시정지", settings.enableDoubleTapGesture) { copy(enableDoubleTapGesture = it) }
+    choice("더블탭 점프 간격", "${settings.doubleTapSeekSeconds}초", ActiveChoiceDialog.DOUBLE_TAP_SEC)
+    toggle("길게 눌러 일시 배속", settings.enableLongPressSpeed) { copy(enableLongPressSpeed = it) }
+    choice("길게 누르기 배속 값", "${settings.longPressSpeed}x", ActiveChoiceDialog.LONG_PRESS_SPEED)
+    toggle("핀치 줌 및 팬", settings.enablePinchZoom) { copy(enablePinchZoom = it) }
+    toggle("제스처 햅틱 피드백", settings.enableHaptics) { copy(enableHaptics = it) }
 }
 
 @Composable
@@ -156,7 +123,7 @@ internal fun SubtitleSettingsContent(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit,
     onImportFont: () -> Unit
-) {
+) = settingsRows(onUpdate, onChoice) {
     val filesDir = LocalContext.current.filesDir
     val fontFile = remember(filesDir, settings.subtitleFontKey) { SubtitleFont.file(filesDir, settings.subtitleFontKey) }
     val previewFont = remember(fontFile) {
@@ -164,11 +131,7 @@ internal fun SubtitleSettingsContent(
     }
     val colors = JJTheme.colors
     val previewShape = RoundedCornerShape(8.dp)
-    ClickableSettingRow(
-        title = stringResource(R.string.subtitle_color),
-        summary = settingsSubtitleColorLabel(settings.subtitleColor),
-        onClick = { onChoice(ActiveChoiceDialog.SUB_COLOR) }
-    )
+    choice(stringResource(R.string.subtitle_color), settingsSubtitleColorLabel(settings.subtitleColor), ActiveChoiceDialog.SUB_COLOR)
     ClickableSettingRow(
         title = stringResource(R.string.subtitle_font_import),
         summary = if (fontFile != null) settings.subtitleFontFamily else stringResource(R.string.media_default),
@@ -199,48 +162,16 @@ internal fun SubtitleSettingsContent(
         color = colors.textSecondary,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
     )
-    ClickableSettingRow(
-        title = stringResource(R.string.subtitle_language),
-        summary = settingsLanguageLabel(settings.subtitleLanguage),
-        onClick = { onChoice(ActiveChoiceDialog.SUB_LANGUAGE) }
-    )
-    SwitchSettingRow(
-        title = "같은 폴더 자막 자동 로드",
-        summary = "동일 폴더 및 Subs/ 하위 폴더 자막 자동 탐색",
-        checked = settings.autoLoadSubtitles,
-        onCheckedChange = { v -> onUpdate { it.copy(autoLoadSubtitles = v) } }
-    )
-    ClickableSettingRow(
-        title = "기본 인코딩 (자동 감지 실패 시)",
-        summary = settings.fallbackEncoding,
-        onClick = { onChoice(ActiveChoiceDialog.SUB_ENCODING) }
-    )
-    ClickableSettingRow(
-        title = "기본 SMI 언어 클래스",
-        summary = settings.preferredSmiClass,
-        onClick = { onChoice(ActiveChoiceDialog.SMI_CLASS) }
-    )
-    ClickableSettingRow(
-        title = "자막 상대 크기 (SRT/FreeType)",
-        summary = "${settings.subtitleRelFontSize} (작을수록 큼, 다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.SUB_FONT_SIZE) }
-    )
-    SwitchSettingRow(
-        title = "굵은 자막 (SRT/FreeType)",
-        summary = "다음 재생부터 적용",
-        checked = settings.subtitleBold,
-        onCheckedChange = { v -> onUpdate { it.copy(subtitleBold = v) } }
-    )
-    ClickableSettingRow(
-        title = "외곽선 두께",
-        summary = "${settings.subtitleOutlineThickness} (다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.SUB_OUTLINE) }
-    )
-    ClickableSettingRow(
-        title = "배경 박스 불투명도",
-        summary = "${settings.subtitleBackgroundOpacity} / 255 (다음 재생부터 적용)",
-        onClick = { onChoice(ActiveChoiceDialog.SUB_BG_OPACITY) }
-    )
+    choice(stringResource(R.string.subtitle_language), settingsLanguageLabel(settings.subtitleLanguage), ActiveChoiceDialog.SUB_LANGUAGE)
+    toggle("같은 폴더 자막 자동 로드", settings.autoLoadSubtitles, "동일 폴더 및 Subs/ 하위 폴더 자막 자동 탐색") {
+        copy(autoLoadSubtitles = it)
+    }
+    choice("기본 인코딩 (자동 감지 실패 시)", settings.fallbackEncoding, ActiveChoiceDialog.SUB_ENCODING)
+    choice("기본 SMI 언어 클래스", settings.preferredSmiClass, ActiveChoiceDialog.SMI_CLASS)
+    choice("자막 상대 크기 (SRT/FreeType)", "${settings.subtitleRelFontSize} (작을수록 큼, 다음 재생부터 적용)", ActiveChoiceDialog.SUB_FONT_SIZE)
+    toggle("굵은 자막 (SRT/FreeType)", settings.subtitleBold, "다음 재생부터 적용") { copy(subtitleBold = it) }
+    choice("외곽선 두께", "${settings.subtitleOutlineThickness} (다음 재생부터 적용)", ActiveChoiceDialog.SUB_OUTLINE)
+    choice("배경 박스 불투명도", "${settings.subtitleBackgroundOpacity} / 255 (다음 재생부터 적용)", ActiveChoiceDialog.SUB_BG_OPACITY)
 }
 
 @Composable
@@ -248,54 +179,20 @@ internal fun PlaybackSettingsContent(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onChoice: (ActiveChoiceDialog) -> Unit
-) {
-    ClickableSettingRow(
-        title = stringResource(R.string.app_theme),
-        summary = settings.appTheme.label,
-        onClick = { onChoice(ActiveChoiceDialog.APP_THEME) }
-    )
-    ClickableSettingRow(
-        title = "이어서 보기 동작",
-        summary = settings.resumeMode.label,
-        onClick = { onChoice(ActiveChoiceDialog.RESUME_MODE) }
-    )
-    ClickableSettingRow(
-        title = "재생 완료 시 동작",
-        summary = settings.endBehavior.label,
-        onClick = { onChoice(ActiveChoiceDialog.END_BEHAVIOR) }
-    )
-    SwitchSettingRow(
-        title = "백그라운드 재생 (오디오 유지)",
-        summary = "화면 꺼짐 또는 앱 전환 시 일시정지하지 않고 계속 재생",
-        checked = settings.backgroundPlayback,
-        onCheckedChange = { v -> onUpdate { it.copy(backgroundPlayback = v) } }
-    )
-    SwitchSettingRow(
-        title = "홈 버튼 시 PiP 자동 진입",
-        summary = "재생 중 홈으로 나갈 때 작은 창(PiP)으로 전환",
-        checked = settings.autoEnterPip,
-        onCheckedChange = { v -> onUpdate { it.copy(autoEnterPip = v, pipPromptAnswered = true) } }
-    )
-    ClickableSettingRow(
-        title = "기본 화면비",
-        summary = AspectMode.fromNameOrDefault(settings.defaultAspectMode).label,
-        onClick = { onChoice(ActiveChoiceDialog.ASPECT_MODE) }
-    )
-    ClickableSettingRow(
-        title = "컨트롤 오버레이 자동 숨김",
-        summary = "${settings.overlayAutoHideSeconds}초",
-        onClick = { onChoice(ActiveChoiceDialog.AUTO_HIDE_SEC) }
-    )
-    SwitchSettingRow(
-        title = "재생 화면 켜짐 유지",
-        checked = settings.keepScreenOn,
-        onCheckedChange = { v -> onUpdate { it.copy(keepScreenOn = v) } }
-    )
-    SwitchSettingRow(
-        title = "노치(Cutout) 영역 사용",
-        checked = settings.useCutoutArea,
-        onCheckedChange = { v -> onUpdate { it.copy(useCutoutArea = v) } }
-    )
+) = settingsRows(onUpdate, onChoice) {
+    choice(stringResource(R.string.app_theme), settings.appTheme.label, ActiveChoiceDialog.APP_THEME)
+    choice("이어서 보기 동작", settings.resumeMode.label, ActiveChoiceDialog.RESUME_MODE)
+    choice("재생 완료 시 동작", settings.endBehavior.label, ActiveChoiceDialog.END_BEHAVIOR)
+    toggle("백그라운드 재생 (오디오 유지)", settings.backgroundPlayback, "화면 꺼짐 또는 앱 전환 시 일시정지하지 않고 계속 재생") {
+        copy(backgroundPlayback = it)
+    }
+    toggle("홈 버튼 시 PiP 자동 진입", settings.autoEnterPip, "재생 중 홈으로 나갈 때 작은 창(PiP)으로 전환") {
+        copy(autoEnterPip = it, pipPromptAnswered = true)
+    }
+    choice("기본 화면비", AspectMode.fromNameOrDefault(settings.defaultAspectMode).label, ActiveChoiceDialog.ASPECT_MODE)
+    choice("컨트롤 오버레이 자동 숨김", "${settings.overlayAutoHideSeconds}초", ActiveChoiceDialog.AUTO_HIDE_SEC)
+    toggle("재생 화면 켜짐 유지", settings.keepScreenOn) { copy(keepScreenOn = it) }
+    toggle("노치(Cutout) 영역 사용", settings.useCutoutArea) { copy(useCutoutArea = it) }
 }
 
 @Composable
@@ -303,11 +200,7 @@ internal fun NetworkSettingsContent(
     settings: AppSettings,
     onText: (ActiveTextDialog) -> Unit
 ) {
-    ClickableSettingRow(
-        title = "HTTP User-Agent",
-        summary = settings.userAgent.ifBlank { "기본값" },
-        onClick = { onText(ActiveTextDialog.USER_AGENT) }
-    )
+    ClickableSettingRow("HTTP User-Agent", settings.userAgent.ifBlank { "기본값" }) { onText(ActiveTextDialog.USER_AGENT) }
 }
 
 @Composable
@@ -320,46 +213,20 @@ internal fun AdvancedSettingsContent(
     onRequestClearHistory: () -> Unit,
     onRequestReset: () -> Unit
 ) {
+    ClickableSettingRow(stringResource(R.string.crash_log_title), "비정상 종료 기록 확인, 내보내기 및 삭제", onClick = onOpenCrashLog)
     ClickableSettingRow(
-        title = stringResource(R.string.crash_log_title),
-        summary = "비정상 종료 기록 확인, 내보내기 및 삭제",
-        onClick = onOpenCrashLog
-    )
-    ClickableSettingRow(
-        title = "모든 파일 접근 권한 상태",
-        summary = if (hasStoragePermission) "허용됨 (탭하여 설정 열기)" else "미허용 (탭하여 허용)",
+        "모든 파일 접근 권한 상태",
+        if (hasStoragePermission) "허용됨 (탭하여 설정 열기)" else "미허용 (탭하여 허용)",
         onClick = onOpenStoragePermission
     )
-    ClickableSettingRow(
-        title = "설정 내보내기 (JSON)",
-        summary = "현재 설정을 파일로 백업",
-        onClick = onExportSettings
-    )
-    ClickableSettingRow(
-        title = "설정 가져오기 (JSON)",
-        summary = "백업한 JSON 설정 불러오기",
-        onClick = onImportSettings
-    )
-    ClickableSettingRow(
-        title = "재생 기록 전체 삭제",
-        summary = "저장된 이어보기 위치 및 파일별 상태 초기화",
-        onClick = onRequestClearHistory
-    )
-    ClickableSettingRow(
-        title = "모든 설정 기본값으로 초기화",
-        summary = "앱 설정을 초기 상태로 되돌림",
-        onClick = onRequestReset
-    )
+    ClickableSettingRow("설정 내보내기 (JSON)", "현재 설정을 파일로 백업", onClick = onExportSettings)
+    ClickableSettingRow("설정 가져오기 (JSON)", "백업한 JSON 설정 불러오기", onClick = onImportSettings)
+    ClickableSettingRow("재생 기록 전체 삭제", "저장된 이어보기 위치 및 파일별 상태 초기화", onClick = onRequestClearHistory)
+    ClickableSettingRow("모든 설정 기본값으로 초기화", "앱 설정을 초기 상태로 되돌림", onClick = onRequestReset)
 }
 
 @Composable
 internal fun AboutSettingsContent() {
-    ClickableSettingRow(
-        title = "앱 버전",
-        summary = "${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})"
-    )
-    ClickableSettingRow(
-        title = "미디어 엔진",
-        summary = stringResource(R.string.media_engine_description)
-    )
+    ClickableSettingRow("앱 버전", "${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
+    ClickableSettingRow("미디어 엔진", stringResource(R.string.media_engine_description))
 }

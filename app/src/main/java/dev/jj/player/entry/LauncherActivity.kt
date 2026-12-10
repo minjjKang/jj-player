@@ -6,8 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,8 +74,11 @@ import dev.jj.player.data.AppSettings
 import dev.jj.player.data.MediaStateEntity
 import dev.jj.player.data.MediaStateRepository
 import dev.jj.player.data.SettingsRepository
+import dev.jj.player.media.hasAllFilesPermission
+import dev.jj.player.media.openAllFilesPermissionSettings
 import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.player.ui.PlayerActivity
+import dev.jj.player.player.ui.formatPlaybackDuration
 import dev.jj.player.settings.SettingsActivity
 import dev.jj.player.ui.theme.JJAlertDialog
 import dev.jj.player.ui.theme.JJAppEmblem
@@ -95,7 +96,6 @@ import dev.jj.player.ui.theme.JJTheme
 import dev.jj.player.ui.theme.applyJJSystemBars
 import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 class LauncherActivity : ComponentActivity() {
 
@@ -138,26 +138,6 @@ class LauncherActivity : ComponentActivity() {
             if (!title.isNullOrBlank()) putExtra("title", title)
         }
         startActivity(intent)
-    }
-
-    private fun openAllFilesPermissionSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            runCatching { startActivity(intent) }.onFailure {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            }
-        }
-    }
-}
-
-private fun hasAllFilesPermission(): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        true
     }
 }
 
@@ -451,7 +431,7 @@ private fun RecentPlaybackRow(item: MediaStateEntity, onOpen: () -> Unit, onDele
                     Box(Modifier.fillMaxWidth(progress).height(4.dp).background(colors.accent, CircleShape))
                 }
                 Text(
-                    text = "${formatLauncherDuration(item.positionMs)} / ${formatLauncherDuration(item.durationMs)} · ${item.decoderMode}",
+                    text = "${formatPlaybackDuration(item.positionMs)} / ${formatPlaybackDuration(item.durationMs)} · ${item.decoderMode}",
                     style = MaterialTheme.typography.bodySmall.merge(JJTabularStyle),
                     color = colors.textSecondary
                 )
@@ -460,17 +440,5 @@ private fun RecentPlaybackRow(item: MediaStateEntity, onOpen: () -> Unit, onDele
         IconButton(onClick = onDelete) {
             Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = colors.textTertiary)
         }
-    }
-}
-
-private fun formatLauncherDuration(ms: Long): String {
-    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val seconds = totalSeconds % 60L
-    return if (hours > 0L) {
-        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 }

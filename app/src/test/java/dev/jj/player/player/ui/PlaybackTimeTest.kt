@@ -6,6 +6,14 @@ import org.junit.Test
 
 class PlaybackTimeTest {
     @Test
+    fun formatsDurationForPlayerAndLauncher() {
+        assertEquals("00:00", formatPlaybackDuration(-5_000L))
+        assertEquals("00:00", formatPlaybackDuration(0L))
+        assertEquals("05:09", formatPlaybackDuration(309_000L))
+        assertEquals("1:12:30", formatPlaybackDuration(4_350_000L))
+    }
+
+    @Test
     fun validatesTimeAgainstMediaLength() {
         val length = 7_200_000L
         assertEquals(4_350_000L, parsePlaybackTime("1:12:30", length))

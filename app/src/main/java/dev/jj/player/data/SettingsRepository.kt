@@ -38,16 +38,11 @@ class SettingsRepository private constructor(
     suspend fun current(): AppSettings = settings.first()
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
-        dataStore.edit { prefs ->
-            val updated = transform(decode(prefs[SETTINGS_JSON_KEY])).sanitized()
-            prefs[SETTINGS_JSON_KEY] = json.encodeToString(updated)
-        }.also(::cache)
+        save { transform(decode(it)).sanitized() }
     }
 
     suspend fun resetToDefaults() {
-        dataStore.edit { prefs ->
-            prefs[SETTINGS_JSON_KEY] = json.encodeToString(AppSettings())
-        }.also(::cache)
+        save { AppSettings() }
     }
 
     suspend fun exportJson(): String {
@@ -57,11 +52,15 @@ class SettingsRepository private constructor(
     suspend fun importJson(rawJson: String): Result<AppSettings> {
         return runCatching {
             val parsed = json.decodeFromString<AppSettings>(rawJson).sanitized()
-            dataStore.edit { prefs ->
-                prefs[SETTINGS_JSON_KEY] = json.encodeToString(parsed)
-            }.also(::cache)
+            save { parsed }
             parsed
         }
+    }
+
+    private suspend fun save(build: (String?) -> AppSettings) {
+        dataStore.edit { prefs ->
+            prefs[SETTINGS_JSON_KEY] = json.encodeToString(build(prefs[SETTINGS_JSON_KEY]))
+        }.also(::cache)
     }
 
     private fun cache(prefs: Preferences) {

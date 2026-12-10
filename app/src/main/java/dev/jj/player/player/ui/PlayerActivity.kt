@@ -494,45 +494,10 @@ class PlayerActivity : ComponentActivity() {
                         engine?.selectSubtitleTrack(id)
                         engine?.state?.value?.let(::persistCurrentState)
                     },
-                    onOpenExternalSubtitle = { subUri ->
-                        val currentEngine = engine ?: return@PlayerGestureScreen
-                        val request = currentRequest ?: return@PlayerGestureScreen
-                        val settings = currentSettings
-                        lifecycleScope.launch {
-                            val prepared = withContext(Dispatchers.IO) {
-                                prepareSubtitle(subUri, request, settings)
-                            } ?: return@launch
-                            if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
-                            uiPreparedSubtitles = listOf(prepared)
-                            currentEngine.addExternalSubtitle(
-                                uri = prepared.playbackUri,
-                                select = true,
-                                sourceUri = prepared.sourceUri,
-                                label = prepared.displayName
-                            )
-                            persistCurrentState(currentEngine.state.value)
-                        }
-                    },
+                    onOpenExternalSubtitle = { applyExternalSubtitle(it) },
                     onSelectSmiClass = { className ->
-                        val currentEngine = engine ?: return@PlayerGestureScreen
-                        val request = currentRequest ?: return@PlayerGestureScreen
-                        val settings = currentSettings
-                        val targetSource = uiPreparedSubtitles.firstOrNull { it.smiClasses.isNotEmpty() }?.sourceUri
-                            ?: return@PlayerGestureScreen
-                        lifecycleScope.launch {
-                            val prepared = withContext(Dispatchers.IO) {
-                                prepareSubtitle(targetSource, request, settings, className)
-                            } ?: return@launch
-                            if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
-                            uiPreparedSubtitles = listOf(prepared)
-                            currentEngine.addExternalSubtitle(
-                                uri = prepared.playbackUri,
-                                select = true,
-                                sourceUri = prepared.sourceUri,
-                                label = prepared.displayName
-                            )
-                            persistCurrentState(currentEngine.state.value)
-                        }
+                        uiPreparedSubtitles.firstOrNull { it.smiClasses.isNotEmpty() }?.sourceUri
+                            ?.let { applyExternalSubtitle(it, className) }
                     },
                     onAdjustSubtitleDelayUs = { nextDelayUs ->
                         engine?.setSubtitleDelayUs(nextDelayUs)
@@ -694,6 +659,26 @@ class PlayerActivity : ComponentActivity() {
             } finally {
                 pages?.close()
             }
+        }
+    }
+
+    private fun applyExternalSubtitle(subUri: Uri, smiClass: String? = null) {
+        val currentEngine = engineFlow.value ?: return
+        val request = currentRequest ?: return
+        val settings = currentSettings
+        lifecycleScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                prepareSubtitle(subUri, request, settings, smiClass ?: settings.preferredSmiClass)
+            } ?: return@launch
+            if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
+            uiPreparedSubtitles = listOf(prepared)
+            currentEngine.addExternalSubtitle(
+                uri = prepared.playbackUri,
+                select = true,
+                sourceUri = prepared.sourceUri,
+                label = prepared.displayName
+            )
+            persistCurrentState(currentEngine.state.value)
         }
     }
 
@@ -1954,37 +1939,27 @@ private fun PlayerBottomControls(
     onCycleAspect: () -> Unit,
     onToggleRotation: () -> Unit
 ) {
+    @Composable
+    fun action(icon: ImageVector, labelRes: Int, onClick: () -> Unit) {
+        PlayerActionButton(icon, stringResource(labelRes)) {
+            onInteraction()
+            onClick()
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = actionInset, end = actionInset, top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         PlayerActionPill(compact = true) {
-            PlayerActionButton(Icons.Filled.Lock, stringResource(R.string.lock_screen)) {
-                onInteraction()
-                onLock()
-            }
-            PlayerActionButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.pip_mode)) {
-                onInteraction()
-                onEnterPip()
-            }
-            PlayerActionButton(Icons.Filled.PhotoCamera, stringResource(R.string.screenshot)) {
-                onInteraction()
-                onTakeScreenshot()
-            }
+            action(Icons.Filled.Lock, R.string.lock_screen, onLock)
+            action(Icons.Filled.PictureInPictureAlt, R.string.pip_mode, onEnterPip)
+            action(Icons.Filled.PhotoCamera, R.string.screenshot, onTakeScreenshot)
         }
         PlayerActionPill(compact = true) {
-            PlaybackSpeedButton(playbackRate) {
-                onSpeedPicker()
-            }
-            PlayerActionButton(Icons.Filled.AspectRatio, stringResource(R.string.aspect_ratio)) {
-                onInteraction()
-                onCycleAspect()
-            }
-            PlayerActionButton(Icons.Filled.ScreenRotation, stringResource(R.string.orientation_mode)) {
-                onInteraction()
-                onToggleRotation()
-            }
+            PlaybackSpeedButton(playbackRate, onSpeedPicker)
+            action(Icons.Filled.AspectRatio, R.string.aspect_ratio, onCycleAspect)
+            action(Icons.Filled.ScreenRotation, R.string.orientation_mode, onToggleRotation)
         }
     }
 }
@@ -2106,13 +2081,13 @@ private fun PlayerModals(
             title = { Text(stringResource(R.string.resume_dialog_title)) },
             text = {
                 Text(
-                    "${prompt.savedState.title}\n마지막 위치: ${formatDuration(prompt.savedState.positionMs)}",
+                    "${prompt.savedState.title}\n마지막 위치: ${formatPlaybackDuration(prompt.savedState.positionMs)}",
                     style = MaterialTheme.typography.bodyMedium.merge(JJTabularStyle)
                 )
             },
             confirmButton = {
                 JJPrimaryButton(onClick = { onResumeChoice(true) }) {
-                    Text("${stringResource(R.string.resume_from_position)} (${formatDuration(prompt.savedState.positionMs)})")
+                    Text("${stringResource(R.string.resume_from_position)} (${formatPlaybackDuration(prompt.savedState.positionMs)})")
                 }
             },
             dismissButton = {
@@ -2256,9 +2231,9 @@ private fun BottomSeekBarContainer(
     onScrubCancel: () -> Unit
 ) {
     val rightTimeText = if (showRemainingTime && durationMs > 0L) {
-        "-${formatDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
+        "-${formatPlaybackDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
     } else {
-        formatDuration(durationMs)
+        formatPlaybackDuration(durationMs)
     }
     val timeStyle = MaterialTheme.typography.labelMedium.merge(JJTabularStyle)
         .copy(shadow = playerOverlayTextShadow)
@@ -2270,7 +2245,7 @@ private fun BottomSeekBarContainer(
             val deltaMs = displayPosMs - activeSeekHud.startPositionMs
             val sign = if (deltaMs >= 0L) "+" else "-"
             PlayerInfoPill(
-                label = "$sign${formatDuration(abs(deltaMs))}",
+                label = "$sign${formatPlaybackDuration(abs(deltaMs))}",
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
@@ -2293,7 +2268,7 @@ private fun BottomSeekBarContainer(
             } else {
                 Modifier
             }
-            Text(formatDuration(displayPosMs), color = Color.White, style = timeStyle, modifier = jumpModifier)
+            Text(formatPlaybackDuration(displayPosMs), color = Color.White, style = timeStyle, modifier = jumpModifier)
             PrecisionSeekBar(
                 positionMs = displayPosMs,
                 durationMs = durationMs,
@@ -2386,9 +2361,9 @@ private fun PlayerStatusBadges(
     ) {
         if (abStartMs != null) {
             val abLabel = if (abEndMs != null) {
-                "A-B ${formatDuration(abStartMs)}~${formatDuration(abEndMs)}"
+                "A-B ${formatPlaybackDuration(abStartMs)}~${formatPlaybackDuration(abEndMs)}"
             } else {
-                "A ${formatDuration(abStartMs)}~"
+                "A ${formatPlaybackDuration(abStartMs)}~"
             }
             PlayerStatusPill(abLabel)
         }
@@ -2544,16 +2519,4 @@ private enum class PlaybackPanel(val titleRes: Int) {
     SUBTITLES(R.string.subtitles),
     INFO(R.string.media_info),
     TOOLS(R.string.tools_dialog_title)
-}
-
-private fun formatDuration(ms: Long): String {
-    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val seconds = totalSeconds % 60L
-    return if (hours > 0L) {
-        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.US, "%02d:%02d", minutes, seconds)
-    }
 }

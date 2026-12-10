@@ -1,8 +1,7 @@
 package dev.jj.player.settings
 
-import android.os.Build
-import android.os.Environment
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -65,6 +64,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.jj.player.R
 import dev.jj.player.data.AppSettings
 import dev.jj.player.diagnostics.CrashLogger
+import dev.jj.player.media.hasAllFilesPermission
 import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.subtitle.SubtitleFont
 import dev.jj.player.ui.theme.JJHorizontalDivider
@@ -118,38 +118,12 @@ internal fun SettingsScreen(
             else onUpdate { it.copy(subtitleFontKey = font.first, subtitleFontFamily = font.second) }
         }
     }
-    val exportCrashLogLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val content = withContext(Dispatchers.IO) {
-                    CrashLogger.readCrashLog(CrashLogger.logFile(context))
-                }.ifBlank { context.getString(R.string.crash_log_empty) }
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(content.toByteArray(Charsets.UTF_8))
-                    }
-                }
-                Toast.makeText(context, R.string.crash_log_exported_toast, Toast.LENGTH_SHORT).show()
-            }
-        }
+    val exportCrashLogLauncher = rememberTextExportLauncher("text/plain", R.string.crash_log_exported_toast) {
+        withContext(Dispatchers.IO) {
+            CrashLogger.readCrashLog(CrashLogger.logFile(context))
+        }.ifBlank { context.getString(R.string.crash_log_empty) }
     }
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val jsonText = onExportJson()
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(jsonText.toByteArray(Charsets.UTF_8))
-                    }
-                }
-                Toast.makeText(context, R.string.settings_exported_toast, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
+    val exportLauncher = rememberTextExportLauncher("application/json", R.string.settings_exported_toast, onExportJson)
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -191,7 +165,7 @@ internal fun SettingsScreen(
                     }
                 },
                 onOpenStoragePermission = onOpenStoragePermission,
-                onExportSettings = { exportLauncher.launch("jj-player-settings.json") },
+                onExportSettings = { exportLauncher("jj-player-settings.json") },
                 onImportSettings = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                 onRequestClearHistory = { confirmClearHistory = true },
                 onRequestReset = { confirmReset = true }
@@ -312,7 +286,7 @@ internal fun SettingsScreen(
         onDismissText = { textDialog = null },
         onDismissCodecReport = { codecReportText = null },
         onDismissCrashLog = { crashLogText = null },
-        onExportCrashLog = { exportCrashLogLauncher.launch("jj-player-crash.log") },
+        onExportCrashLog = { exportCrashLogLauncher("jj-player-crash.log") },
         onDeleteCrashLog = {
             scope.launch {
                 withContext(Dispatchers.IO) {
@@ -381,5 +355,24 @@ private fun SettingsCategoryDetailPane(
     }
 }
 
-private fun hasAllFilesPermission(): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+@Composable
+private fun rememberTextExportLauncher(
+    mimeType: String,
+    @StringRes toastRes: Int,
+    produceContent: suspend () -> String
+): (String) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val content = produceContent()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                }
+                Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    return launcher::launch
+}

@@ -197,49 +197,33 @@ fun JJSectionHeader(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun JJChip(selected: Boolean, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = JJTheme.colors
-    Surface(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier,
-        shape = JJShapes.small,
-        color = if (selected) colors.accentSubtle else colors.controlRest,
-        contentColor = if (selected) colors.accent else colors.textPrimary,
-        border = BorderStroke(1.dp, if (selected) colors.accent else colors.controlBorder)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelLarge.merge(JJTabularStyle), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-    }
-}
-
-@Composable
 fun JJPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit
-) {
-    val colors = JJTheme.colors
-    Button(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = JJShapes.small,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.accent,
-            contentColor = colors.onAccent,
-            disabledContainerColor = colors.trackDisabled,
-            disabledContentColor = colors.textDisabled
-        ),
-        content = content
-    )
-}
+) = JJButton(onClick, JJTheme.colors.accent, JJTheme.colors.onAccent, modifier, enabled, content = content)
 
 @Composable
 fun JJSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit
+) = JJButton(
+    onClick, JJTheme.colors.controlRest, JJTheme.colors.textPrimary, modifier, enabled,
+    BorderStroke(1.dp, JJTheme.colors.controlBorder), contentPadding, content
+)
+
+@Composable
+private fun JJButton(
+    onClick: () -> Unit,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    border: BorderStroke? = null,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit
 ) {
@@ -250,12 +234,12 @@ fun JJSecondaryButton(
         enabled = enabled,
         shape = JJShapes.small,
         colors = ButtonDefaults.buttonColors(
-            containerColor = colors.controlRest,
-            contentColor = colors.textPrimary,
+            containerColor = containerColor,
+            contentColor = contentColor,
             disabledContainerColor = colors.trackDisabled,
             disabledContentColor = colors.textDisabled
         ),
-        border = BorderStroke(1.dp, colors.controlBorder),
+        border = border,
         contentPadding = contentPadding,
         content = content
     )
