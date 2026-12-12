@@ -31,7 +31,6 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
-import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.runtime.snapshotFlow
@@ -261,6 +260,16 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var uiResumePrompt by mutableStateOf<ResumePrompt?>(null)
+    private var subtitlePickerRequest: PlayRequest? = null
+    private var manualSubtitleSelected = false
+    private val subtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val request = subtitlePickerRequest
+        subtitlePickerRequest = null
+        if (uri != null && request != null && request === currentRequest) {
+            applyExternalSubtitle(uri)
+        }
+    }
+
     private var uiPreparedSubtitles by mutableStateOf<List<PreparedSubtitle>>(emptyList())
     private var uiPlaylist by mutableStateOf<FolderPlaylist?>(null)
     private var uiInPipMode by mutableStateOf(false)
@@ -497,7 +506,7 @@ class PlayerActivity : ComponentActivity() {
                         engine?.selectSubtitleTrack(id)
                         engine?.state?.value?.let(::persistCurrentState)
                     },
-                    onOpenExternalSubtitle = { applyExternalSubtitle(it) },
+                    onOpenExternalSubtitle = ::pickExternalSubtitle,
                     onSelectSmiClass = { className ->
                         uiPreparedSubtitles.firstOrNull { it.smiClasses.isNotEmpty() }?.sourceUri
                             ?.let { applyExternalSubtitle(it, className) }
@@ -575,6 +584,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (subtitlePickerRequest != null) return
         if (engineFlow.value?.state?.value?.isPlaying == true) {
             if (currentSettings.pipPromptAnswered) {
                 if (currentSettings.autoEnterPip) {
@@ -667,15 +677,39 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun pickExternalSubtitle() {
+        subtitlePickerRequest = currentRequest ?: return
+        // Document providers often report subtitle files as text/plain or application/octet-stream.
+        try {
+            subtitlePicker.launch(arrayOf("*/*"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            subtitlePickerRequest = null
+            Toast.makeText(this, R.string.subtitle_open_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun applyExternalSubtitle(subUri: Uri, smiClass: String? = null) {
         val currentEngine = engineFlow.value ?: return
         val request = currentRequest ?: return
         val settings = currentSettings
         lifecycleScope.launch {
             val prepared = withContext(Dispatchers.IO) {
-                prepareSubtitle(subUri, request, settings, smiClass ?: settings.preferredSmiClass)
-            } ?: return@launch
+                runCatching {
+                    prepareSubtitle(subUri, request, settings, smiClass ?: settings.preferredSmiClass)
+                }.getOrNull()
+            }
             if (currentRequest !== request || currentEngine !== engineFlow.value) return@launch
+            if (prepared == null || ExoSubtitleSupport.mimeTypeFor(prepared.playbackUri) == null) {
+                Toast.makeText(this@PlayerActivity, R.string.subtitle_open_failed, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (smiClass == null && subUri.scheme == "content") {
+                // Keep saved subtitles readable when the provider allows persistent grants.
+                runCatching {
+                    contentResolver.takePersistableUriPermission(subUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            manualSubtitleSelected = true
             uiPreparedSubtitles = listOf(prepared)
             currentEngine.addExternalSubtitle(
                 uri = prepared.playbackUri,
@@ -764,6 +798,7 @@ class PlayerActivity : ComponentActivity() {
                 applicationContext, settings.toPlaybackEngineConfig(filesDir)
             )
             activeEngine.attachVideoLayout(videoLayout())
+            manualSubtitleSelected = false
             uiPreparedSubtitles = prepared
             val firstSource = prepared.firstOrNull()?.sourceUri ?: request.subtitleUris.firstOrNull().takeIf { deferSubtitles }
             val newRequestedSubtitle = firstSource != null && firstSource in request.subtitleUris &&
@@ -853,7 +888,7 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
                     if (currentRequest !== request || isFinishing) return@open
-                    if (preparedLate != null) {
+                    if (preparedLate != null && !manualSubtitleSelected) {
                         uiPreparedSubtitles = listOf(preparedLate)
                         current.addExternalSubtitle(
                             uri = preparedLate.playbackUri,
@@ -872,6 +907,7 @@ class PlayerActivity : ComponentActivity() {
                         activeAfterLate.state.first { it.uri != request.uri || it.audioTracks.isNotEmpty() || it.videoTracks.isNotEmpty() }
                         if (currentRequest === request && activeAfterLate === engineFlow.value && activeAfterLate.state.value.uri == request.uri) {
                             if (late.audioTrackId >= 0) activeAfterLate.selectAudioTrack(late.audioTrackId)
+                            if (manualSubtitleSelected) return@launch
                             if (late.subtitleTrackId == SUBTITLES_DISABLED) {
                                 activeAfterLate.selectSubtitleTrack(-1)
                             } else if (!loadedLateSubtitle && late.subtitleTrackId >= 0) {
@@ -892,11 +928,11 @@ class PlayerActivity : ComponentActivity() {
                 }
                 if (currentRequest === request && !isFinishing) uiPlaylist = playlist
             }
-            if (deferSubtitles && !loadedLateSubtitle &&
+            if (deferSubtitles && !loadedLateSubtitle && !manualSubtitleSelected &&
                 (request.subtitleUris.isNotEmpty() || savedSidecar != null || settings.autoLoadSubtitles)) {
                 val discovered = prepareSubtitles()
                 if (currentRequest !== request || isFinishing) return@open
-                if (discovered.isNotEmpty()) {
+                if (discovered.isNotEmpty() && !manualSubtitleSelected) {
                     val current = engineFlow.value ?: return@open
                     val select = !current.state.value.subtitlesExplicitlyDisabled &&
                         (request.subtitleUris.isNotEmpty() || savedSidecar != null || settings.subtitleLanguage.isBlank() ||
@@ -1220,7 +1256,7 @@ private fun PlayerGestureScreen(
     onOpenSettings: () -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onSelectSubtitleTrack: (Int) -> Unit,
-    onOpenExternalSubtitle: (Uri) -> Unit,
+    onOpenExternalSubtitle: () -> Unit,
     onSelectSmiClass: (String) -> Unit,
     onAdjustSubtitleDelayUs: (Long) -> Unit,
     onResumeChoice: (Boolean) -> Unit,
@@ -1246,14 +1282,6 @@ private fun PlayerGestureScreen(
     var playbackPanel by remember(state.uri) { mutableStateOf<PlaybackPanel?>(null) }
     var showSpeedPicker by remember(engine, state.uri) { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
-
-    val openSubtitleLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onOpenExternalSubtitle(uri)
-        }
-    }
 
     val gestureConfig = remember(appSettings) { appSettings.toGestureConfig() }
     val latestGestureConfig by rememberUpdatedState(gestureConfig)
@@ -1486,7 +1514,11 @@ private fun PlayerGestureScreen(
 
     fun openPlaybackPanel(panel: PlaybackPanel) {
         hideControlsForPanel()
-        playbackPanel = panel
+        if (panel == PlaybackPanel.SUBTITLES && !state.hasSubtitleTracks) {
+            onOpenExternalSubtitle()
+        } else {
+            playbackPanel = panel
+        }
     }
 
     fun currentSnapshot(): PlaybackSnapshot {
@@ -1780,7 +1812,10 @@ private fun PlayerGestureScreen(
                                     onSelectSubtitleTrack(id)
                                     dismissPanel()
                                 },
-                                onOpenExternal = { openSubtitleLauncher.launch(arrayOf("*/*")) },
+                                onOpenExternal = {
+                                    dismissPanel()
+                                    onOpenExternalSubtitle()
+                                },
                                 onSelectSmiClass = onSelectSmiClass,
                                 onAdjustDelayUs = onAdjustSubtitleDelayUs
                             )
@@ -2149,6 +2184,12 @@ private fun SubtitleControlContent(
     onSelectSmiClass: (String) -> Unit,
     onAdjustDelayUs: (Long) -> Unit
 ) {
+    PlaybackPanelButton(
+        label = stringResource(R.string.open_external_subtitle),
+        onClick = onOpenExternal,
+        modifier = Modifier.fillMaxWidth()
+    )
+
     val activeSmi = preparedSubtitles.firstOrNull { it.smiClasses.size > 1 }
     preparedSubtitles.firstOrNull()?.let { prep ->
         Text(
@@ -2183,12 +2224,6 @@ private fun SubtitleControlContent(
     PlaybackPanelSection(stringResource(R.string.subtitle_sync_label), playbackDelayLabel(spuDelayUs)) {
         PlaybackDelayButtons(spuDelayUs, onAdjustDelayUs)
     }
-
-    PlaybackPanelButton(
-        label = stringResource(R.string.open_external_subtitle),
-        onClick = onOpenExternal,
-        modifier = Modifier.fillMaxWidth()
-    )
 }
 
 @Composable

@@ -9,6 +9,7 @@ import dev.jj.player.player.engine.PlaybackDiagnostics
 import dev.jj.player.player.engine.PlayerState
 import dev.jj.player.player.engine.TrackInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +55,17 @@ class PlayerControlsStateTest {
         assertNotEquals(playing.controls(), tick.copy(isPlaying = false).controls())
         assertNotEquals(playing.controls(), tick.copy(isBuffering = true).controls())
         assertNotEquals(playing.controls(), tick.copy(durationMs = 90_000L).controls())
+    }
+
+    @Test
+    fun subtitleButtonDistinguishesMissingTracksFromDisabledTracks() {
+        val off = TrackInfo(-1, "Off", true)
+        val available = TrackInfo(0, "English", false)
+        assertFalse(PlayerState().controls().hasSubtitleTracks)
+        assertFalse(PlayerState(subtitleTracks = listOf(off)).controls().hasSubtitleTracks)
+        val disabled = PlayerState(subtitleTracks = listOf(off, available)).controls()
+        assertTrue(disabled.hasSubtitleTracks)
+        assertFalse(disabled.subtitleActive)
     }
 
     @Test

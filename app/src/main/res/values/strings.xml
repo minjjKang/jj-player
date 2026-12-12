@@ -65,6 +65,7 @@
     <string name="start_from_beginning">처음부터</string>
     <string name="subtitles">자막</string>
     <string name="subtitle_off">끄기</string>
+    <string name="subtitle_open_failed">자막 파일을 열 수 없습니다. 파일 형식과 읽기 권한을 확인해 주세요.</string>
     <string name="open_external_subtitle">외부 자막 파일 열기</string>
     <string name="subtitle_sync_label">자막 싱크</string>
     <string name="subtitle_sync_reset">초기화</string>

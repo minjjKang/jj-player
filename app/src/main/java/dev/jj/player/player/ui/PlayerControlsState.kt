@@ -16,6 +16,7 @@ internal data class PlayerControlsState(
     val requestedDecoderMode: DecoderMode,
     val audioOnly: Boolean,
     val hasVideo: Boolean,
+    val hasSubtitleTracks: Boolean,
     val subtitleActive: Boolean,
     val errorMessage: String?
 )
@@ -31,6 +32,7 @@ internal fun PlayerState.controls() = PlayerControlsState(
     requestedDecoderMode = requestedDecoderMode,
     audioOnly = audioTracks.isNotEmpty() && videoTracks.isEmpty(),
     hasVideo = videoMeta != null || videoTracks.any { it.id >= 0 },
+    hasSubtitleTracks = subtitleTracks.any { it.id >= 0 },
     subtitleActive = subtitleTracks.any { it.isSelected && it.id >= 0 },
     errorMessage = errorMessage
 )
