@@ -32,27 +32,32 @@ data class FolderPlaylist(
             "mp4", "mkv", "avi", "ts", "m2ts", "mts", "webm", "mov", "wmv", "flv", "m4v", "3gp", "mpg", "mpeg", "vob"
         )
 
-        fun fromLocalFile(currentFile: File): FolderPlaylist? {
+        fun fromLocalFile(
+            currentFile: File,
+            children: Array<File>? = currentFile.parentFile?.listFiles()
+        ): FolderPlaylist? {
             val parent = currentFile.parentFile ?: return null
-            if (!parent.isDirectory) return null
-            val files = parent.listFiles()
-                ?.filter { it.isFile && it.extension.lowercase() in videoExtensions }
-                ?.sortedWith { a, b -> naturalCompare(a.name, b.name) }
-                ?: return null
-            if (files.isEmpty()) return null
+            val items = children?.mapNotNull { file ->
+                val name = file.name
+                if (name.substringAfterLast('.', "").lowercase() !in videoExtensions || !file.isFile) {
+                    return@mapNotNull null
+                }
+                PlaylistItem(Uri.fromFile(file), name)
+            }?.sortedWith { a, b -> naturalCompare(a.title, b.title) } ?: return null
+            if (items.isEmpty()) return null
 
-            val currentCanonical = runCatching { currentFile.canonicalPath }.getOrDefault(currentFile.absolutePath)
-            val idx = files.indexOfFirst {
-                val c = runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
-                c == currentCanonical
+            // The listing normally contains the requested name. Only resolve paths for aliases.
+            val currentName = currentFile.name
+            var idx = items.indexOfFirst { it.title == currentName }
+            if (idx < 0) {
+                val target = currentFile.canonicalPathOrAbsolute()
+                idx = items.indexOfFirst { File(parent, it.title).canonicalPathOrAbsolute() == target }
+                if (idx < 0) return null
             }
-            if (idx < 0) return null
-
-            return FolderPlaylist(
-                items = files.map { PlaylistItem(Uri.fromFile(it), it.name) },
-                currentIndex = idx
-            )
+            return FolderPlaylist(items = items, currentIndex = idx)
         }
+
+        private fun File.canonicalPathOrAbsolute() = runCatching { canonicalPath }.getOrDefault(absolutePath)
 
         fun fromIntentList(
             uris: List<Uri>,
@@ -83,11 +88,16 @@ data class FolderPlaylist(
                     var jEnd = j
                     while (jEnd < b.length && b[jEnd].isDigit()) jEnd++
 
-                    val numA = a.substring(i, iEnd).trimStart('0')
-                    val numB = b.substring(j, jEnd).trimStart('0')
-                    if (numA.length != numB.length) return numA.length.compareTo(numB.length)
-                    val cmp = numA.compareTo(numB)
-                    if (cmp != 0) return cmp
+                    var numA = i
+                    while (numA < iEnd && a[numA] == '0') numA++
+                    var numB = j
+                    while (numB < jEnd && b[numB] == '0') numB++
+                    val length = (iEnd - numA).compareTo(jEnd - numB)
+                    if (length != 0) return length
+                    while (numA < iEnd) {
+                        val cmp = a[numA++].compareTo(b[numB++])
+                        if (cmp != 0) return cmp
+                    }
                     // Tie-breaker: more leading zeros comes first (01 < 1)
                     val lenCmp = (jEnd - j).compareTo(iEnd - i)
                     if (lenCmp != 0) return lenCmp

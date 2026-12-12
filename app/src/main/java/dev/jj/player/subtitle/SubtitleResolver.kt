@@ -11,32 +11,36 @@ object SubtitleResolver {
     fun findMatchingSubtitles(
         videoFile: File,
         preferredLangs: List<String> = defaultLanguages,
-        preferTagged: Boolean = false
+        preferTagged: Boolean = false,
+        children: Array<File>? = videoFile.parentFile?.listFiles()
     ): List<File> {
-        val parent = videoFile.parentFile ?: return emptyList()
-        if (!parent.isDirectory) return emptyList()
-
         val stem = videoFile.nameWithoutExtension
-        if (stem.isBlank()) return emptyList()
+        if (children == null || stem.isBlank()) return emptyList()
 
-        val subFolderNamesLower = setOf("subs", "subtitles")
-        val searchDirs = buildList {
-            add(parent)
-            parent.listFiles()
-                ?.filter { it.isDirectory && it.name.lowercase() in subFolderNamesLower }
-                ?.forEach { add(it) }
-        }
-
-        return searchDirs.flatMap { dir ->
-            dir.listFiles().orEmpty().filter(File::isFile).mapNotNull { file ->
-                rank(file.name, stem, preferredLangs, preferTagged, dir != parent)?.let { it to file }
+        val matches = mutableListOf<Pair<Rank, File>>()
+        fun collect(entries: Array<File>, loose: Boolean) {
+            for (file in entries) {
+                // Check the name before touching storage. Most entries are unrelated videos.
+                val rank = rank(file.name, stem, preferredLangs, preferTagged, loose) ?: continue
+                if (file.isFile) matches += rank to file
             }
-        }.sortedBy { it.first }.map { it.second }.distinctBy { it.canonicalPath }
+        }
+        collect(children, loose = false)
+        for (child in children) {
+            if (child.name.equals("subs", true) || child.name.equals("subtitles", true)) {
+                child.listFiles()?.let { collect(it, loose = true) }
+            }
+        }
+        return matches.sortedBy { it.first }.map { it.second }.distinctBy { it.canonicalPath }
     }
 
-    fun findMatchingSubtitles(videoFile: File, language: String): List<File> {
-        if (language !in trackLanguages) return findMatchingSubtitles(videoFile)
-        return findMatchingSubtitles(videoFile, aliases(language), preferTagged = true)
+    fun findMatchingSubtitles(
+        videoFile: File,
+        language: String,
+        children: Array<File>? = videoFile.parentFile?.listFiles()
+    ): List<File> {
+        if (language !in trackLanguages) return findMatchingSubtitles(videoFile, children = children)
+        return findMatchingSubtitles(videoFile, aliases(language), preferTagged = true, children = children)
     }
 
     fun matchesLanguage(displayName: String, language: String): Boolean {

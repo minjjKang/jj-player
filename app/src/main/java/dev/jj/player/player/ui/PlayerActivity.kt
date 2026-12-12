@@ -720,15 +720,18 @@ class PlayerActivity : ComponentActivity() {
 
         var networkFonts: List<Uri>? = null
         val agent = request.httpUserAgent ?: settings.userAgent.ifBlank { null }
+        // Both consumers run on IO. Share even a failed provider lookup or directory listing.
+        val localFile by lazy { UriResolver.resolveLocalFile(this@PlayerActivity, request.uri) }
+        val siblings by lazy { localFile?.parentFile?.listFiles() }
         suspend fun prepareSubtitles() = withContext(Dispatchers.IO) {
             val rawCandidates = request.subtitleUris.toCollection(linkedSetOf())
             saved?.externalSubUri?.takeIf { it.isNotBlank() }?.let { raw ->
                 runCatching { Uri.parse(raw) }.getOrNull()?.let { rawCandidates.add(it) }
             }
             if (rawCandidates.isEmpty() && settings.autoLoadSubtitles) {
-                val localFile = UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
-                if (localFile != null) {
-                    SubtitleResolver.findMatchingSubtitles(localFile, settings.subtitleLanguage)
+                val video = localFile
+                if (video != null) {
+                    SubtitleResolver.findMatchingSubtitles(video, settings.subtitleLanguage, siblings)
                         .take(3)
                         .forEach { rawCandidates.add(Uri.fromFile(it)) }
                 } else if (request.uri.scheme in setOf("http", "https")) {
@@ -876,6 +879,17 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
             }
+            // Restore saved preferences before enabling navigation, then discover sidecars in parallel.
+            if (uiPlaylist == null) launch {
+                val playlist = withContext(Dispatchers.IO) {
+                    if (request.playlistUris.isNotEmpty()) {
+                        FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
+                    } else {
+                        localFile?.let { FolderPlaylist.fromLocalFile(it, siblings) }
+                    }
+                }
+                if (currentRequest === request && !isFinishing) uiPlaylist = playlist
+            }
             if (deferSubtitles && !loadedLateSubtitle &&
                 (request.subtitleUris.isNotEmpty() || savedSidecar != null || settings.autoLoadSubtitles)) {
                 val discovered = prepareSubtitles()
@@ -897,17 +911,6 @@ class PlayerActivity : ComponentActivity() {
                         fonts = networkFonts
                     )
                 }
-            }
-            if (uiPlaylist == null) {
-                val playlist = withContext(Dispatchers.IO) {
-                    if (request.playlistUris.isNotEmpty()) {
-                        FolderPlaylist.fromIntentList(request.playlistUris, request.playlistTitles, request.uri)
-                    } else {
-                        UriResolver.resolveLocalFile(this@PlayerActivity, request.uri)
-                            ?.let(FolderPlaylist::fromLocalFile)
-                    }
-                }
-                if (currentRequest === request) uiPlaylist = playlist
             }
         }
     }

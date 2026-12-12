@@ -29,6 +29,52 @@ class FolderPlaylistTest {
     }
 
     @Test
+    fun `naturalCompare handles zero runs and numbers larger than a Long`() {
+        val longNumber = "9".repeat(30)
+        val names = listOf("S2E$longNumber", "S2E0", "S2E00", "s2e10", "S2E11", "S1E12")
+        assertEquals(
+            listOf("S1E12", "S2E00", "S2E0", "s2e10", "S2E11", "S2E$longNumber"),
+            names.sortedWith(FolderPlaylist::naturalCompare)
+        )
+    }
+
+    @Test
+    fun `shared listing avoids probing unrelated files or resolving an exact path`() {
+        val dir = tempFolder.newFolder("mixed")
+        var canonicalLookups = 0
+        val current = object : File(dir, "movie.MKV") {
+            override fun getCanonicalPath(): String {
+                canonicalLookups++
+                return super.getCanonicalPath()
+            }
+        }
+        current.writeText("video")
+        val notes = object : File(dir, "notes.txt") {
+            override fun isFile(): Boolean = error("Non-video files need no metadata lookup")
+        }
+        val folder = File(dir, "extras.mp4").apply { mkdir() }
+        File(dir, "another.mp4").writeText("outside snapshot")
+
+        val playlist = FolderPlaylist.fromLocalFile(current, arrayOf(notes, folder, current))!!
+        assertEquals(listOf("movie.MKV"), playlist.items.map { it.title })
+        assertEquals(0, playlist.currentIndex)
+        assertEquals(0, canonicalLookups)
+    }
+
+    @Test
+    fun `missing name can still resolve to a canonical sibling`() {
+        val dir = tempFolder.newFolder("aliases")
+        val movie = File(dir, "movie.mkv").apply { writeText("video") }
+        val alias = object : File(dir, "alias.mkv") {
+            override fun getCanonicalPath() = movie.canonicalPath
+        }
+
+        assertEquals("movie.mkv", FolderPlaylist.fromLocalFile(alias)?.current()?.title)
+        assertNull(FolderPlaylist.fromLocalFile(File(dir, "missing.mkv")))
+        assertNull(FolderPlaylist.fromLocalFile(movie, children = null))
+    }
+
+    @Test
     fun `fromLocalFile filters non-videos and navigates prev and next`() {
         val dir = tempFolder.newFolder("videos")
         File(dir, "ep10.mkv").writeText("a")
