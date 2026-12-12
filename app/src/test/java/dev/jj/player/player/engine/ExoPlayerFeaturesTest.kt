@@ -9,11 +9,15 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.NoSampleRenderer
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +28,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ExoPlayerFeaturesTest {
+    @Test
+    @Config(application = android.app.Application::class)
+    fun openingSharesWarmupUntilPlayerIsClaimed() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val pending = ExoPlayerEngine.warmPlayer(context)
+        assertSame(pending, ExoPlayerEngine.warmPlayer(context))
+        withTimeout(10_000L) { pending.await() }
+        assertSame(pending, ExoPlayerEngine.warmPlayer(context))
+        ExoPlayerEngine(context, PlaybackEngineConfig()).release()
+
+        val next = ExoPlayerEngine.warmPlayer(context)
+        assertNotSame(pending, next)
+        withTimeout(10_000L) { next.await() }
+        ExoPlayerEngine(context, PlaybackEngineConfig()).release()
+    }
+
     @Test
     fun softwareRecoveryOnlyRunsOnceForHardwareCapableModes() {
         assertTrue(PlaybackRecovery.canSwitchToSoftware(true, DecoderMode.HW_PLUS, false))

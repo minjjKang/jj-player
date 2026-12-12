@@ -88,6 +88,7 @@ import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlin.math.roundToInt
@@ -112,13 +113,9 @@ internal class ExoPlayerEngine(
         private var warming: FutureTask<BuiltPlayer>? = null
         private var constructionFinished: CompletableDeferred<Unit>? = null
 
-        suspend fun awaitConstruction() {
-            constructionFinished?.await()
-        }
-
-        val constructionPending get() = warming?.isDone == false
-
-        fun warmPlayer(context: Context) {
+        // Main-looper callers share one construction until it is claimed or expires.
+        fun warmPlayer(context: Context): Deferred<Unit> {
+            constructionFinished?.let { return it }
             val task = FutureTask {
                 val renderers = PlaybackRenderers(context.applicationContext)
                 if (Build.VERSION.SDK_INT < 31) {
@@ -136,10 +133,12 @@ internal class ExoPlayerEngine(
                 Handler(Looper.getMainLooper()).postDelayed({
                     if (warming === task) {
                         warming = null
+                        constructionFinished = null
                         runCatching { task.get() }.getOrNull()?.player?.release()
                     }
                 }, 5_000)
             }
+            return finished
         }
 
         private fun takePlayer(context: Context): BuiltPlayer {

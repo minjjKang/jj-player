@@ -617,6 +617,8 @@ class PlayerActivity : ComponentActivity() {
     private fun prepareAndOpen(request: PlayRequest) {
         requestJob?.cancel()
         if (currentRequest != null) engineFlow.value?.stop()
+        // The process warm-up may already have expired while the user picked a file.
+        if (engineFlow.value == null) ExoPlayerEngine.warmPlayer(applicationContext)
         serviceStartPending = false
         currentRequest = request
         uiResolvedTitle = UriResolver.fallbackFileName(request.uri, request.title)
@@ -751,11 +753,8 @@ class PlayerActivity : ComponentActivity() {
                 (savedSidecar == null || ExoSubtitleSupport.mimeTypeFor(savedSidecar) != null)
             val prepared = if (deferSubtitles) emptyList() else prepareSubtitles()
             if (currentRequest !== request || isFinishing) return@open
-            if (engineFlow.value == null && ExoPlayerEngine.constructionPending) {
-                ExoPlayerEngine.awaitConstruction()
-                if (currentRequest !== request || isFinishing) return@open
-            }
             if (prompt != null) lifecycle.withStarted { }
+            if (engineFlow.value == null) ExoPlayerEngine.warmPlayer(applicationContext).await()
             if (currentRequest !== request || isFinishing) return@open
             val start = prompt?.choice?.start() ?: ResumeChoice.Start(startPositionMs, autoPlay = true)
             val activeEngine = PlaybackEngines.acquire(
