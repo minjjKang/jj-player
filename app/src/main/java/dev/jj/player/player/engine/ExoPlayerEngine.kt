@@ -693,22 +693,10 @@ internal class ExoPlayerEngine(
     fun setLiveHudVisible(visible: Boolean) {
         if (liveHudVisible == visible) return
         liveHudVisible = visible
-        if (visible) publish()
+        publish()
     }
 
-    private val tick = object : Runnable {
-        override fun run() {
-            publish(periodic = true)
-            val pages = cache
-            if (pages != null && !scrubPlayback.isActive && player.isPlaying) {
-                val ranges = skipPrefetch.ranges(currentPositionMs(), player.duration, skipDeltaMs) { target ->
-                    keyframes.seekRange(target, fast = false)
-                }
-                if (ranges.isNotEmpty()) pages.prefetchRanges(ranges)
-            }
-            handler.postDelayed(this, 250)
-        }
-    }
+    private val ticker = PlaybackTicker(handler) { publish(periodic = true) }
 
     private val resyncSeek = Runnable {
         if (state.value.uri != null && player.playbackState != Player.STATE_IDLE && !scrubPlayback.isActive) {
@@ -891,10 +879,21 @@ internal class ExoPlayerEngine(
     }
 
     private fun publish(periodic: Boolean = false) {
-        if (state.value.uri == null || failurePositionMs != null) return
+        if (state.value.uri == null || failurePositionMs != null) return ticker.stop()
+        val playing = player.isPlaying
         val livePosMs = currentPositionMs()
-        if (player.isPlaying) networkRecovery.onPlaybackTime(livePosMs)
-        if (periodic && !liveHudVisible) return
+        if (playing) networkRecovery.onPlaybackTime(livePosMs)
+        val pages = cache
+        ticker.update(liveHudVisible, playing, pages != null, networkRecovery.inProgress)
+        if (periodic) {
+            if (pages != null && !scrubPlayback.isActive && playing) {
+                val ranges = skipPrefetch.ranges(livePosMs, player.duration, skipDeltaMs) { target ->
+                    keyframes.seekRange(target, fast = false)
+                }
+                if (ranges.isNotEmpty()) pages.prefetchRanges(ranges)
+            }
+            if (!liveHudVisible) return
+        }
         val format = player.videoFormat
         val now = SystemClock.elapsedRealtime()
         var diagnostics = state.value.diagnostics
@@ -906,10 +905,9 @@ internal class ExoPlayerEngine(
             }
             diagnostics = sampler.sample(now, android.os.Process.getElapsedCpuTime(), counts,
                 ActiveVideoModules(decoderName, "ExoPlayer / SurfaceView"), null,
-                player.isPlaying, format?.frameRate?.takeIf { it > 0 }?.toDouble())
+                playing, format?.frameRate?.takeIf { it > 0 }?.toDouble())
         }
         val duration = player.duration.coerceAtLeast(0)
-        val playing = player.isPlaying
         val seekable = player.isCurrentMediaItemSeekable
         val buffering = player.playbackState == Player.STATE_BUFFERING
         val ended = !scrubPlayback.isActive && player.playbackState == Player.STATE_ENDED
@@ -1056,7 +1054,6 @@ internal class ExoPlayerEngine(
         player.playWhenReady = autoPlay
         boostStartup(startPositionMs)
         player.prepare()
-        handler.post(tick)
     }
 
     private fun parseExternalSubtitles(
@@ -1735,7 +1732,7 @@ internal class ExoPlayerEngine(
         firstFrame.value = false
         prefetched = false
         skipPrefetch.clear()
-        handler.removeCallbacks(tick)
+        ticker.stop()
         handler.removeCallbacks(resyncSeek)
         mutableState.value = PlayerState()
         resumeOnForeground = false
