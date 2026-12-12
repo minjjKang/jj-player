@@ -46,8 +46,6 @@ data class PlaybackSnapshot(
     val positionMs: Long,
     val durationMs: Long,
     val playbackRate: Float,
-    val brightnessLevel: Float,
-    val volumeLevel: Float,
     val zoomScale: Float,
     val panX: Float,
     val panY: Float
@@ -65,6 +63,8 @@ interface GestureCallback {
     fun onWarmSeekTarget(targetMs: Long) = Unit
     fun onDoubleTapSeek(targetMs: Long): Long
     fun onVerticalGestureStart()
+    fun currentBrightnessLevel(): Float
+    fun beginVolumeGesture(): Float
     fun onBrightnessChanged(level: Float)
     fun onVolumeChanged(level: Float)
     fun onRateOverrideStart(rate: Float)

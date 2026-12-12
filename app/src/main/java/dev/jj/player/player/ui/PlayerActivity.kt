@@ -86,6 +86,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -112,7 +114,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -127,6 +128,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withStarted
@@ -190,7 +192,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.jj.player.player.engine.PlaybackVideoLayout
-import java.util.Locale
 import kotlin.math.abs
 
 private data class ResumePrompt(
@@ -265,7 +266,7 @@ class PlayerActivity : ComponentActivity() {
     private var uiInPipMode by mutableStateOf(false)
     private var uiAbStartMs by mutableStateOf<Long?>(null)
     private var uiAbEndMs by mutableStateOf<Long?>(null)
-    private var uiSleepRemainingSec by mutableStateOf<Int?>(null)
+    private var uiSleepRemainingMinutes by mutableStateOf<Int?>(null)
     private var sleepTimerJob: Job? = null
     private var uiResolvedTitle by mutableStateOf<String?>(null)
     private var currentRequest by mutableStateOf<PlayRequest?>(null, referentialEqualityPolicy())
@@ -399,7 +400,8 @@ class PlayerActivity : ComponentActivity() {
         val overlay = ComposeView(this)
         overlay.setContent {
             val engine = engineFlow.collectAsStateWithLifecycle().value
-            val playerState = engine?.state?.collectAsStateWithLifecycle()?.value ?: PlayerState()
+            val playback = engine?.state?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(PlayerState()) }
+            val playerState by remember(playback) { derivedStateOf { playback.value.controls() } }
 
             JJPlayerTheme(themeMode = currentSettings.appTheme) {
                 val displayTitle = uiResolvedTitle
@@ -407,6 +409,7 @@ class PlayerActivity : ComponentActivity() {
                     ?: UriResolver.fallbackFileName(playerState.uri ?: currentRequest?.uri, playerState.title.ifBlank { currentRequest?.title })
                 PlayerGestureScreen(
                     state = playerState,
+                    playback = playback,
                     displayTitle = displayTitle,
                     engine = engine,
                     appSettings = currentSettings,
@@ -415,7 +418,7 @@ class PlayerActivity : ComponentActivity() {
                     hasNext = uiPlaylist?.hasNext == true,
                     abStartMs = uiAbStartMs,
                     abEndMs = uiAbEndMs,
-                    sleepTimerRemainingSec = uiSleepRemainingSec,
+                    sleepTimerRemainingMinutes = uiSleepRemainingMinutes,
                     transientInfoMsg = transientInfoMsg,
                     showPipPrompt = uiShowPipPrompt,
                     resumePrompt = uiResumePrompt,
@@ -464,12 +467,12 @@ class PlayerActivity : ComponentActivity() {
                         engine?.state?.value?.let(::persistCurrentState)
                     },
                     onSetAbStart = {
-                        uiAbStartMs = engine?.currentPositionMs() ?: playerState.positionMs
+                        uiAbStartMs = engine?.currentPositionMs() ?: playback.value.positionMs
                         if (uiAbEndMs != null && uiAbEndMs!! <= uiAbStartMs!!) uiAbEndMs = null
                     },
                     onSetAbEnd = {
                         val start = uiAbStartMs
-                        val cur = engine?.currentPositionMs() ?: playerState.positionMs
+                        val cur = engine?.currentPositionMs() ?: playback.value.positionMs
                         if (start == null) {
                             uiAbStartMs = 0L
                         }
@@ -971,16 +974,15 @@ class PlayerActivity : ComponentActivity() {
     private fun startOrCancelSleepTimer(minutes: Int?) {
         sleepTimerJob?.cancel()
         if (minutes == null || minutes <= 0) {
-            uiSleepRemainingSec = null
+            uiSleepRemainingMinutes = null
             return
         }
-        uiSleepRemainingSec = minutes * 60
         sleepTimerJob = lifecycleScope.launch {
-            while ((uiSleepRemainingSec ?: 0) > 0) {
-                delay(1_000L)
-                uiSleepRemainingSec = (uiSleepRemainingSec ?: 1) - 1
+            for (remaining in minutes downTo 1) {
+                uiSleepRemainingMinutes = remaining
+                delay(60_000L)
             }
-            uiSleepRemainingSec = null
+            uiSleepRemainingMinutes = null
             engineFlow.value?.pause()
             Toast.makeText(this@PlayerActivity, R.string.sleep_timer_ended_toast, Toast.LENGTH_SHORT).show()
         }
@@ -1178,7 +1180,8 @@ class PlayerActivity : ComponentActivity() {
 
 @Composable
 private fun PlayerGestureScreen(
-    state: PlayerState,
+    state: PlayerControlsState,
+    playback: State<PlayerState>,
     displayTitle: String,
     engine: ExoPlayerEngine?,
     appSettings: AppSettings,
@@ -1187,7 +1190,7 @@ private fun PlayerGestureScreen(
     hasNext: Boolean,
     abStartMs: Long?,
     abEndMs: Long?,
-    sleepTimerRemainingSec: Int?,
+    sleepTimerRemainingMinutes: Int?,
     transientInfoMsg: String?,
     showPipPrompt: Boolean,
     resumePrompt: ResumePrompt?,
@@ -1224,13 +1227,12 @@ private fun PlayerGestureScreen(
     onDismissError: () -> Unit,
     onRetryPlayback: () -> Unit,
 ) {
-    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
 
     var overlayVisible by remember { mutableStateOf(false) }
-    val audioOnly = state.audioTracks.isNotEmpty() && state.videoTracks.isEmpty()
+    val audioOnly = state.audioOnly
     LaunchedEffect(audioOnly) {
         if (audioOnly) overlayVisible = true
     }
@@ -1238,10 +1240,6 @@ private fun PlayerGestureScreen(
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockButton by remember { mutableStateOf(false) }
     var hudState by remember { mutableStateOf<GestureHudState?>(null) }
-
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var videoPanX by remember { mutableFloatStateOf(0f) }
-    var videoPanY by remember { mutableFloatStateOf(0f) }
 
     var showTimeDialog by remember(state.uri) { mutableStateOf(false) }
     val canJump = state.isSeekable && state.durationMs > 0
@@ -1258,19 +1256,19 @@ private fun PlayerGestureScreen(
     }
 
     val gestureConfig = remember(appSettings) { appSettings.toGestureConfig() }
-    val latestState by rememberUpdatedState(state)
     val latestGestureConfig by rememberUpdatedState(gestureConfig)
     val latestOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
     val latestOnSavePlaybackPosition by rememberUpdatedState(onSavePlaybackPosition)
 
-    val activeSeekHud = hudState as? GestureHudState.Seek
+    val swipeStartMs by remember { derivedStateOf { (hudState as? GestureHudState.Seek)?.startPositionMs } }
     val playbackPanelOpen = playbackPanel != null
     val showPlaybackOverlays = !inPipMode && !showSpeedPicker && !playbackPanelOpen
     val showControls = overlayVisible && !isLocked && showPlaybackOverlays
-    val showSeekBar = !isLocked && showPlaybackOverlays && (overlayVisible || activeSeekHud != null)
+    val showSeekBar = !isLocked && showPlaybackOverlays && (overlayVisible || swipeStartMs != null)
     val liveHudActive = showSeekBar || playbackPanel == PlaybackPanel.INFO || playbackPanel == PlaybackPanel.TOOLS
-    LaunchedEffect(engine, liveHudActive) {
+    LifecycleStartEffect(engine, liveHudActive) {
         engine?.setLiveHudVisible(liveHudActive)
+        onStopOrDispose { engine?.setLiveHudVisible(false) }
     }
     var seekBarWidthPx by remember { mutableIntStateOf(1) }
     var isScrubbing by remember(engine, state.uri) { mutableStateOf(false) }
@@ -1278,12 +1276,10 @@ private fun PlayerGestureScreen(
     var seekBarStartMs by remember(state.uri) { mutableLongStateOf(0L) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPrecision by remember { mutableStateOf(PrecisionLevel.NORMAL) }
-    val displayPosMs = if (isScrubbing) scrubPositionMs else activeSeekHud?.targetMs ?: state.positionMs
-    val seeking = isScrubbing || activeSeekHud != null
+    val seeking = isScrubbing || swipeStartMs != null
     val showPauseButton = if (seeking) wasPlayingBeforeScrub else state.isPlaying
     LaunchedEffect(seeking) { onSeekingChanged(seeking) }
-    val snapEnabled by rememberUpdatedState(appSettings.fastScrubPlayback && canJump &&
-        (state.videoMeta != null || state.videoTracks.any { it.id >= 0 }))
+    val snapEnabled by rememberUpdatedState(appSettings.fastScrubPlayback && canJump && state.hasVideo)
 
     fun startSeekPreview() {
         wasPlayingBeforeScrub = engine?.state?.value?.isPlaying == true
@@ -1365,11 +1361,11 @@ private fun PlayerGestureScreen(
                 }
 
                 override fun onWarmSeekTarget(targetMs: Long) {
-                    if (latestState.isSeekable) engine?.warmSeekTarget(targetMs)
+                    if (playback.value.isSeekable) engine?.warmSeekTarget(targetMs)
                 }
 
                 override fun onDoubleTapSeek(targetMs: Long): Long {
-                    if (latestState.isSeekable) engine?.seekTo(targetMs, fast = false)
+                    if (playback.value.isSeekable) engine?.seekTo(targetMs, fast = false)
                     return targetMs
                 }
 
@@ -1379,6 +1375,10 @@ private fun PlayerGestureScreen(
                         onSystemBarsHide()
                     }
                 }
+
+                override fun currentBrightnessLevel() = brightnessController.currentLevel()
+
+                override fun beginVolumeGesture() = volumeController.beginGesture()
 
                 override fun onBrightnessChanged(level: Float) {
                     brightnessController.applyLevel(level)
@@ -1397,9 +1397,10 @@ private fun PlayerGestureScreen(
                 }
 
                 override fun onZoomPanChanged(scale: Float, panX: Float, panY: Float) {
-                    zoomScale = scale
-                    videoPanX = panX
-                    videoPanY = panY
+                    videoLayout.scaleX = scale
+                    videoLayout.scaleY = scale
+                    videoLayout.translationX = panX
+                    videoLayout.translationY = panY
                 }
 
                 override fun onHudChanged(hud: GestureHudState?) {
@@ -1463,11 +1464,11 @@ private fun PlayerGestureScreen(
         overlayInteractionTick,
         state.isPlaying,
         isScrubbing,
-        activeSeekHud != null,
+        swipeStartMs != null,
         anyDialogOpen,
         appSettings.overlayAutoHideSeconds
     ) {
-        if (overlayVisible && state.isPlaying && !isScrubbing && activeSeekHud == null && !anyDialogOpen) {
+        if (overlayVisible && state.isPlaying && !isScrubbing && swipeStartMs == null && !anyDialogOpen) {
             delay(appSettings.overlayAutoHideSeconds * 1_000L)
             overlayVisible = false
             onSystemBarsHide()
@@ -1489,16 +1490,14 @@ private fun PlayerGestureScreen(
     }
 
     fun currentSnapshot(): PlaybackSnapshot {
-        val current = engine?.state?.value ?: latestState
+        val current = engine?.state?.value ?: playback.value
         return PlaybackSnapshot(
             positionMs = engine?.currentPositionMs() ?: current.positionMs,
             durationMs = if (current.isSeekable) current.durationMs else 0L,
             playbackRate = current.playbackRate,
-            brightnessLevel = brightnessController.currentLevel(),
-            volumeLevel = volumeController.currentLevel(),
-            zoomScale = zoomScale,
-            panX = videoPanX,
-            panY = videoPanY
+            zoomScale = videoLayout.scaleX,
+            panX = videoLayout.translationX,
+            panY = videoLayout.translationY
         )
     }
 
@@ -1523,13 +1522,6 @@ private fun PlayerGestureScreen(
                 }
             }
     ) {
-        LaunchedEffect(videoLayout, zoomScale, videoPanX, videoPanY) {
-            videoLayout.scaleX = zoomScale
-            videoLayout.scaleY = zoomScale
-            videoLayout.translationX = videoPanX
-            videoLayout.translationY = videoPanY
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1682,23 +1674,29 @@ private fun PlayerGestureScreen(
                             .padding(horizontal = sideInset),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (showControls && (abStartMs != null || sleepTimerRemainingSec != null)) {
+                        if (showControls && (abStartMs != null || sleepTimerRemainingMinutes != null)) {
                             PlayerStatusBadges(
                                 abStartMs = abStartMs,
                                 abEndMs = abEndMs,
-                                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                sleepTimerRemainingMinutes = sleepTimerRemainingMinutes,
                                 modifier = Modifier.align(Alignment.Start).padding(bottom = 4.dp)
                             )
                         }
                         BottomSeekBarContainer(
                             visible = showSeekBar,
-                            canScrub = showControls && canJump && activeSeekHud == null,
+                            canScrub = showControls && canJump && swipeStartMs == null,
                             onTrackWidthChanged = { seekBarWidthPx = it },
-                            displayPosMs = displayPosMs,
+                            positionMs = {
+                                when {
+                                    isScrubbing -> scrubPositionMs
+                                    swipeStartMs != null -> (hudState as? GestureHudState.Seek)?.targetMs ?: playback.value.positionMs
+                                    else -> playback.value.positionMs
+                                }
+                            },
                             durationMs = state.durationMs,
                             showRemainingTime = showRemainingTime,
                             isScrubbing = isScrubbing,
-                            activeSeekHud = activeSeekHud,
+                            swipeStartMs = swipeStartMs,
                             canJump = canJump,
                             onJump = { showTimeDialog = true },
                             onToggleRemainingTime = {
@@ -1712,14 +1710,13 @@ private fun PlayerGestureScreen(
                             onSeekTap = { target -> engine?.seekTo(target, fast = snapEnabled) },
                             onScrubStart = { startTarget ->
                                 overlayInteractionTick++
-                                seekBarStartMs = engine?.currentPositionMs() ?: latestState.positionMs
+                                seekBarStartMs = engine?.currentPositionMs() ?: playback.value.positionMs
                                 isScrubbing = true
                                 scrubPrecision = PrecisionLevel.NORMAL
                                 startSeekPreview()
                                 scrubPositionMs = updateSeekPreview(startTarget)
                             },
                             onScrubMove = { target, precision, precisionChanged ->
-                                overlayInteractionTick++
                                 scrubPrecision = precision
                                 scrubPositionMs = updateSeekPreview(target)
                                 if (precisionChanged) {
@@ -1771,14 +1768,14 @@ private fun PlayerGestureScreen(
                                 dismissPanel()
                                 onSelectDecoder(mode)
                             }
-                            PlaybackPanel.AUDIO -> TrackPickerContent(state.audioTracks) { id ->
+                            PlaybackPanel.AUDIO -> TrackPickerContent(playback.value.audioTracks) { id ->
                                 onSelectAudioTrack(id)
                                 dismissPanel()
                             }
                             PlaybackPanel.SUBTITLES -> SubtitleControlContent(
-                                tracks = state.subtitleTracks,
+                                tracks = playback.value.subtitleTracks,
                                 preparedSubtitles = preparedSubtitles,
-                                spuDelayUs = state.spuDelayUs,
+                                spuDelayUs = playback.value.spuDelayUs,
                                 onSelectTrack = { id ->
                                     onSelectSubtitleTrack(id)
                                     dismissPanel()
@@ -1787,12 +1784,12 @@ private fun PlayerGestureScreen(
                                 onSelectSmiClass = onSelectSmiClass,
                                 onAdjustDelayUs = onAdjustSubtitleDelayUs
                             )
-                            PlaybackPanel.INFO -> PlayerInfoContent(state, displayTitle, zoomScale, preparedSubtitles)
+                            PlaybackPanel.INFO -> PlayerInfoContent(playback.value, displayTitle, videoLayout.scaleX, preparedSubtitles)
                             PlaybackPanel.TOOLS -> PlayerToolsContent(
-                                audioDelayUs = state.audioDelayUs,
+                                audioDelayUs = playback.value.audioDelayUs,
                                 abStartMs = abStartMs,
                                 abEndMs = abEndMs,
-                                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                sleepTimerRemainingMinutes = sleepTimerRemainingMinutes,
                                 onAdjustAudioDelayUs = onAdjustAudioDelayUs,
                                 onSetAbStart = onSetAbStart,
                                 onSetAbEnd = onSetAbEnd,
@@ -1833,7 +1830,7 @@ private fun PlayerGestureScreen(
                     Modifier.align(Alignment.Center), showPauseButton, hasNext,
                     onPrevious = {
                         overlayInteractionTick++
-                        if (state.positionMs >= 3_000L || !hasPrevious) seekTo(0L) else onPreviousVideo()
+                        if (playback.value.positionMs >= 3_000L || !hasPrevious) seekTo(0L) else onPreviousVideo()
                     },
                     onTogglePlayPause = { overlayInteractionTick++; onTogglePlayPause() },
                     onNextVideo = { overlayInteractionTick++; onNextVideo() }
@@ -1843,7 +1840,7 @@ private fun PlayerGestureScreen(
 
         if (showPlaybackOverlays) {
             GestureHudOverlay(
-                hudState = hudState,
+                readHud = { if (swipeStartMs == null) hudState else null },
                 showUnlockButton = isLocked && showUnlockButton,
                 onUnlock = { isLocked = false }
             )
@@ -1862,11 +1859,11 @@ private fun PlayerGestureScreen(
 @Composable
 private fun PlayerTopControls(
     displayTitle: String,
-    state: PlayerState,
+    state: PlayerControlsState,
     sideInset: Dp,
     openPlaybackPanel: (PlaybackPanel) -> Unit
 ) {
-    val subtitleActive = state.subtitleTracks.any { it.isSelected && it.id >= 0 }
+    val subtitleActive = state.subtitleActive
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2217,11 +2214,11 @@ private fun BottomSeekBarContainer(
     visible: Boolean,
     canScrub: Boolean,
     onTrackWidthChanged: (Int) -> Unit,
-    displayPosMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     showRemainingTime: Boolean,
     isScrubbing: Boolean,
-    activeSeekHud: GestureHudState.Seek?,
+    swipeStartMs: Long?,
     canJump: Boolean,
     onJump: () -> Unit,
     onToggleRemainingTime: () -> Unit,
@@ -2232,10 +2229,16 @@ private fun BottomSeekBarContainer(
     onScrubFinish: (Long) -> Unit,
     onScrubCancel: () -> Unit
 ) {
-    val rightTimeText = if (showRemainingTime && durationMs > 0L) {
-        "-${formatPlaybackDuration((durationMs - displayPosMs).coerceAtLeast(0L))}"
-    } else {
-        formatPlaybackDuration(durationMs)
+    // Only the canvas needs sub-second progress. Keep the labels and measured width stable.
+    val elapsedSeconds by remember(positionMs) {
+        derivedStateOf { positionMs().coerceAtLeast(0L) / 1_000L }
+    }
+    val remaining = showRemainingTime && durationMs > 0L
+    val rightSeconds by remember(positionMs, durationMs, remaining) {
+        derivedStateOf {
+            val time = if (remaining) durationMs - positionMs() else durationMs
+            time.coerceAtLeast(0L) / 1_000L
+        }
     }
     val timeStyle = MaterialTheme.typography.labelMedium.merge(JJTabularStyle)
         .copy(shadow = playerOverlayTextShadow)
@@ -2243,11 +2246,16 @@ private fun BottomSeekBarContainer(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (visible && activeSeekHud != null) {
-            val deltaMs = displayPosMs - activeSeekHud.startPositionMs
-            val sign = if (deltaMs >= 0L) "+" else "-"
+        if (visible && swipeStartMs != null) {
+            val deltaText by remember(positionMs, swipeStartMs) {
+                derivedStateOf {
+                    val deltaMs = positionMs() - swipeStartMs
+                    val sign = if (deltaMs >= 0L) "+" else "-"
+                    "$sign${formatPlaybackDuration(abs(deltaMs))}"
+                }
+            }
             PlayerInfoPill(
-                label = "$sign${formatPlaybackDuration(abs(deltaMs))}",
+                label = deltaText,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
@@ -2270,12 +2278,12 @@ private fun BottomSeekBarContainer(
             } else {
                 Modifier
             }
-            Text(formatPlaybackDuration(displayPosMs), color = Color.White, style = timeStyle, modifier = jumpModifier)
+            Text(formatPlaybackSeconds(elapsedSeconds), color = Color.White, style = timeStyle, modifier = jumpModifier)
             PrecisionSeekBar(
-                positionMs = displayPosMs,
+                positionMs = positionMs,
                 durationMs = durationMs,
                 canScrub = canScrub,
-                isSeeking = isScrubbing || activeSeekHud != null,
+                isSeeking = isScrubbing || swipeStartMs != null,
                 onSeekDown = onSeekDown,
                 onSeekTap = onSeekTap,
                 onScrubStart = onScrubStart,
@@ -2285,7 +2293,7 @@ private fun BottomSeekBarContainer(
                 modifier = Modifier.weight(1f).onSizeChanged { onTrackWidthChanged(it.width) }
             )
             Text(
-                text = rightTimeText,
+                text = if (remaining) "-${formatPlaybackSeconds(rightSeconds)}" else formatPlaybackSeconds(rightSeconds),
                 color = Color.White.copy(alpha = 0.90f),
                 style = timeStyle,
                 modifier = if (visible) Modifier.clickable(onClick = onToggleRemainingTime) else Modifier
@@ -2353,7 +2361,7 @@ private fun PlayerInfoPill(label: String, modifier: Modifier = Modifier) {
 private fun PlayerStatusBadges(
     abStartMs: Long?,
     abEndMs: Long?,
-    sleepTimerRemainingSec: Int?,
+    sleepTimerRemainingMinutes: Int?,
     modifier: Modifier = Modifier
 ) {
     FlowRow(
@@ -2369,8 +2377,8 @@ private fun PlayerStatusBadges(
             }
             PlayerStatusPill(abLabel)
         }
-        if (sleepTimerRemainingSec != null) {
-            PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, (sleepTimerRemainingSec + 59) / 60))
+        if (sleepTimerRemainingMinutes != null) {
+            PlayerStatusPill(stringResource(R.string.sleep_minutes_remaining, sleepTimerRemainingMinutes))
         }
     }
 }
@@ -2387,7 +2395,7 @@ private fun PlayerStatusPill(label: String) {
 
 @Composable
 private fun PrecisionSeekBar(
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     canScrub: Boolean,
     isSeeking: Boolean,
@@ -2411,11 +2419,6 @@ private fun PrecisionSeekBar(
     val latestOnCancel by rememberUpdatedState(onScrubCancel)
 
     val trackBgColor = Color.White.copy(alpha = if (canScrub || isSeeking) 0.30f else 0.16f)
-    val fraction = if (durationMs > 0L) {
-        ((pressedTarget ?: positionMs).coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
 
     val scrubModifier = if (canScrub) {
         Modifier.pointerInput(Unit) {
@@ -2476,6 +2479,11 @@ private fun PrecisionSeekBar(
     }
 
     Canvas(modifier = modifier.height(36.dp).then(scrubModifier)) {
+        val fraction = if (durationMs > 0L) {
+            (pressedTarget ?: positionMs()).coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()
+        } else {
+            0f
+        }
         val progressWidth = size.width * fraction
         val trackHeightPx = (if (isSeeking) 9.dp else 7.dp).toPx().coerceAtMost(size.height)
         val corner = CornerRadius(trackHeightPx / 2f)

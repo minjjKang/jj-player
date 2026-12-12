@@ -49,11 +49,11 @@ import kotlin.math.roundToInt
 
 @Composable
 fun BoxScope.GestureHudOverlay(
-    hudState: GestureHudState?,
+    readHud: () -> GestureHudState?,
     showUnlockButton: Boolean,
     onUnlock: () -> Unit
 ) {
-    when (hudState) {
+    when (val hudState = readHud()) {
         // Horizontal swipe seek reuses the bottom seek bar directly without obstructing the video center.
         is GestureHudState.Seek -> Unit
 

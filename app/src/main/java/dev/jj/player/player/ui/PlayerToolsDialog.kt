@@ -20,7 +20,7 @@ internal fun PlayerToolsContent(
     audioDelayUs: Long,
     abStartMs: Long?,
     abEndMs: Long?,
-    sleepTimerRemainingSec: Int?,
+    sleepTimerRemainingMinutes: Int?,
     onAdjustAudioDelayUs: (Long) -> Unit,
     onSetAbStart: () -> Unit,
     onSetAbEnd: () -> Unit,
@@ -40,8 +40,8 @@ internal fun PlayerToolsContent(
         abStartMs != null -> stringResource(R.string.ab_repeat_start_only, formatToolMs(abStartMs))
         else -> offLabel
     }
-    val sleepStatus = sleepTimerRemainingSec?.let {
-        stringResource(R.string.sleep_minutes_remaining, (it + 59) / 60)
+    val sleepStatus = sleepTimerRemainingMinutes?.let {
+        stringResource(R.string.sleep_minutes_remaining, it)
     } ?: offLabel
 
     PlaybackPanelSection(stringResource(R.string.audio_delay), playbackDelayLabel(audioDelayUs)) {
@@ -65,7 +65,7 @@ internal fun PlayerToolsContent(
             PlaybackPanelButton(
                 label = stringResource(R.string.sleep_timer_off),
                 onClick = { onSetSleepTimerMinutes(null) },
-                selected = sleepTimerRemainingSec == null
+                selected = sleepTimerRemainingMinutes == null
             )
             for (minutes in listOf(15, 30, 45, 60)) {
                 PlaybackPanelButton(stringResource(R.string.sleep_timer_minutes, minutes), {

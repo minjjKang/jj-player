@@ -3,16 +3,34 @@ package dev.jj.player.player.gesture
 import android.media.AudioManager
 import kotlin.math.roundToInt
 
-class VolumeController(
-    private val audioManager: AudioManager,
+class VolumeController internal constructor(
+    private val getMaxStep: () -> Int,
+    private val getStep: () -> Int,
+    private val setStep: (Int) -> Unit,
     private val setSoftwareVolume: (Int) -> Unit,
     private val getSoftwareVolume: () -> Int
 ) {
+    constructor(
+        audioManager: AudioManager,
+        setSoftwareVolume: (Int) -> Unit,
+        getSoftwareVolume: () -> Int
+    ) : this(
+        { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) },
+        { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) },
+        { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, it, 0) },
+        setSoftwareVolume,
+        getSoftwareVolume
+    )
 
-    fun currentLevel(): Float {
-        val maxSteps = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val currentStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxSteps)
-        val swPct = getSoftwareVolume().coerceIn(0, 200)
+    private var maxSteps = 1
+    private var currentStep = 0
+    private var swPct = 100
+
+    // Refresh on every drag so hardware keys and audio route changes are picked up.
+    fun beginGesture(): Float {
+        maxSteps = getMaxStep().coerceAtLeast(1)
+        currentStep = getStep().coerceIn(0, maxSteps)
+        swPct = getSoftwareVolume().coerceIn(0, 200)
         return if (currentStep >= maxSteps && swPct > 100) {
             (swPct / 100f).coerceIn(1f, 2f)
         } else {
@@ -22,15 +40,15 @@ class VolumeController(
 
     fun applyLevel(level: Float) {
         val clamped = level.coerceIn(0f, 2f)
-        val maxSteps = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        if (clamped <= 1f) {
-            val targetStep = (clamped * maxSteps).roundToInt().coerceIn(0, maxSteps)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-            setSoftwareVolume(100)
-        } else {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSteps, 0)
-            val boostPct = (100f + (clamped - 1f) * 100f).roundToInt().coerceIn(100, 200)
+        val targetStep = (clamped.coerceAtMost(1f) * maxSteps).roundToInt()
+        val boostPct = (100f + (clamped - 1f) * 100f).roundToInt().coerceIn(100, 200)
+        if (targetStep != currentStep) {
+            setStep(targetStep)
+            currentStep = targetStep
+        }
+        if (boostPct != swPct) {
             setSoftwareVolume(boostPct)
+            swPct = boostPct
         }
     }
 }

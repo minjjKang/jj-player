@@ -16,7 +16,9 @@ class BrightnessController(private val activity: Activity) {
 
     fun applyLevel(level: Float) {
         val lp = activity.window.attributes
-        lp.screenBrightness = if (level < 0f) -1f else level.coerceIn(0.01f, 1f)
+        val target = if (level < 0f) -1f else level.coerceIn(0.01f, 1f)
+        if (lp.screenBrightness == target) return
+        lp.screenBrightness = target
         activity.window.attributes = lp
     }
 }

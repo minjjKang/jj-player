@@ -16,6 +16,10 @@ class GestureControllerTest {
         var lockedTapCount = 0
         var seekStartCount = 0
         var verticalGestureStartCount = 0
+        var brightness = 0.5f
+        var volume = 0.5f
+        var brightnessReads = 0
+        var volumeReads = 0
         var lastPreviewMs = -1L
         var lastPreviewPrecision: PrecisionLevel? = null
         var lastCommitMs = -1L
@@ -49,6 +53,8 @@ class GestureControllerTest {
         }
         override fun onDoubleTapSeek(targetMs: Long): Long = targetMs.also { doubleTapTargets += it }
         override fun onVerticalGestureStart() { verticalGestureStartCount++ }
+        override fun currentBrightnessLevel(): Float = brightness.also { brightnessReads++ }
+        override fun beginVolumeGesture(): Float = volume.also { volumeReads++ }
         override fun onBrightnessChanged(level: Float) { lastBrightness = level }
         override fun onVolumeChanged(level: Float) { lastVolume = level }
         override fun onRateOverrideStart(rate: Float) { rateOverrideStarted = rate }
@@ -64,15 +70,11 @@ class GestureControllerTest {
 
     private fun defaultSnapshot(
         posMs: Long = 300_000L,
-        durationMs: Long = 1_000_000L,
-        brightness: Float = 0.5f,
-        volume: Float = 0.5f
+        durationMs: Long = 1_000_000L
     ) = PlaybackSnapshot(
         positionMs = posMs,
         durationMs = durationMs,
         playbackRate = 1.0f,
-        brightnessLevel = brightness,
-        volumeLevel = volume,
         zoomScale = 1.0f,
         panX = 0f,
         panY = 0f,
@@ -288,7 +290,8 @@ class GestureControllerTest {
     fun `left vertical swipe adjusts brightness and switches to auto below zero`() {
         val cb = RecordingCallback()
         val ctrl = createController(cb)
-        val snap = defaultSnapshot(brightness = 0.2f)
+        cb.brightness = 0.2f
+        val snap = defaultSnapshot()
 
         ctrl.onDown(150f, 250f, snap)
         ctrl.onMove(150f, 249f, snap)
@@ -300,6 +303,8 @@ class GestureControllerTest {
         ctrl.onMove(150f, 300f, snap)
         assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(-1f, cb.lastBrightness, 0.001f)
+        assertEquals(1, cb.brightnessReads)
+        assertEquals(0, cb.volumeReads)
         ctrl.onUp(150f, 300f)
     }
 
@@ -307,7 +312,8 @@ class GestureControllerTest {
     fun `right vertical swipe adjusts volume into boost up to 200 percent and center ignores vertical drag`() {
         val cb = RecordingCallback()
         val ctrl = createController(cb)
-        val snap = defaultSnapshot(volume = 0.9f)
+        cb.volume = 0.9f
+        val snap = defaultSnapshot()
 
         // Center neutral zone (x = 500 -> ratio 0.5)
         ctrl.onDown(500f, 250f, snap)
@@ -327,7 +333,28 @@ class GestureControllerTest {
         ctrl.onMove(800f, 50f, snap)
         assertEquals(1, cb.verticalGestureStartCount)
         assertEquals(2.0f, cb.lastVolume, 0.001f)
+        assertEquals(1, cb.volumeReads)
+        assertEquals(0, cb.brightnessReads)
         ctrl.onUp(800f, 50f)
+    }
+
+    @Test
+    fun `taps horizontal swipes and pinch skip system level queries`() {
+        val cb = RecordingCallback()
+        val ctrl = createController(cb)
+        val snap = defaultSnapshot()
+        ctrl.onDown(800f, 200f, snap)
+        ctrl.onUp(800f, 200f)
+        ctrl.onSingleTapTimeout()
+        ctrl.onDown(800f, 200f, snap)
+        ctrl.onMove(700f, 200f, snap)
+        ctrl.onUp(700f, 200f)
+        ctrl.onDown(200f, 200f, snap)
+        ctrl.onPointerAdded(snap)
+        ctrl.onPinchMove(0f, 0f, 1.1f)
+        ctrl.onUp(200f, 200f)
+        assertEquals(0, cb.brightnessReads)
+        assertEquals(0, cb.volumeReads)
     }
 
     @Test
