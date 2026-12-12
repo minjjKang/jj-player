@@ -65,7 +65,6 @@ import dev.jj.player.R
 import dev.jj.player.data.AppSettings
 import dev.jj.player.diagnostics.CrashLogger
 import dev.jj.player.media.hasAllFilesPermission
-import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.subtitle.SubtitleFont
 import dev.jj.player.ui.theme.JJHorizontalDivider
 import dev.jj.player.ui.theme.JJTheme
@@ -97,7 +96,7 @@ internal fun SettingsScreen(
     var textDialog by rememberSaveable { mutableStateOf<ActiveTextDialog?>(null) }
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
-    var codecReportText by remember { mutableStateOf<String?>(null) }
+    var showCodecReport by remember { mutableStateOf(false) }
     var crashLogText by remember { mutableStateOf<String?>(null) }
     var hasStoragePermission by remember { mutableStateOf(hasAllFilesPermission()) }
 
@@ -146,7 +145,7 @@ internal fun SettingsScreen(
         val onText: (ActiveTextDialog) -> Unit = { textDialog = it }
         when (category) {
             SettingsCategory.DECODER -> DecoderSettingsContent(settings, onUpdate, onChoice) {
-                codecReportText = DeviceCodecInspector.formatReport(DeviceCodecInspector.inspect())
+                showCodecReport = true
             }
             SettingsCategory.AUDIO -> AudioSettingsContent(settings, onUpdate, onChoice)
             SettingsCategory.GESTURE -> GestureSettingsContent(settings, onUpdate, onChoice)
@@ -277,14 +276,14 @@ internal fun SettingsScreen(
         settings = settings,
         choiceDialog = choiceDialog,
         textDialog = textDialog,
-        codecReportText = codecReportText,
+        showCodecReport = showCodecReport,
         crashLogText = crashLogText,
         confirmClearHistory = confirmClearHistory,
         confirmReset = confirmReset,
         onUpdate = onUpdate,
         onDismissChoice = { choiceDialog = null },
         onDismissText = { textDialog = null },
-        onDismissCodecReport = { codecReportText = null },
+        onDismissCodecReport = { showCodecReport = false },
         onDismissCrashLog = { crashLogText = null },
         onExportCrashLog = { exportCrashLogLauncher("jj-player-crash.log") },
         onDeleteCrashLog = {

@@ -1,7 +1,5 @@
 package dev.jj.player.entry
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -59,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,11 +73,10 @@ import dev.jj.player.data.MediaStateRepository
 import dev.jj.player.data.SettingsRepository
 import dev.jj.player.media.hasAllFilesPermission
 import dev.jj.player.media.openAllFilesPermissionSettings
-import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.player.ui.PlayerActivity
 import dev.jj.player.player.ui.formatPlaybackDuration
+import dev.jj.player.settings.CodecReportDialog
 import dev.jj.player.settings.SettingsActivity
-import dev.jj.player.ui.theme.JJAlertDialog
 import dev.jj.player.ui.theme.JJAppEmblem
 import dev.jj.player.ui.theme.JJCard
 import dev.jj.player.ui.theme.JJErrorInfoBar
@@ -95,22 +91,24 @@ import dev.jj.player.ui.theme.JJTabularStyle
 import dev.jj.player.ui.theme.JJTheme
 import dev.jj.player.ui.theme.applyJJSystemBars
 import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
 class LauncherActivity : ComponentActivity() {
 
-    private lateinit var repository: MediaStateRepository
+    private val repository by lazy { MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao()) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyJJSystemBars()
-        repository = MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao())
+        val recent = flow { emitAll(repository.observeRecent()) }.flowOn(Dispatchers.IO)
         val settingsRepository = SettingsRepository.getInstance(this)
 
         setContent {
-            val recentItems = repository.observeRecent()
-                .collectAsStateWithLifecycle(initialValue = emptyList())
-                .value
+            val recentItems by recent.collectAsStateWithLifecycle(initialValue = emptyList())
             val settings by settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
             val scope = rememberCoroutineScope()
 
@@ -155,7 +153,7 @@ private fun LauncherScreen(
 
     var hasStoragePermission by remember { mutableStateOf(hasAllFilesPermission()) }
     var streamUrl by remember { mutableStateOf("") }
-    var codecReportText by remember { mutableStateOf<String?>(null) }
+    var showCodecReport by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -244,9 +242,7 @@ private fun LauncherScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
-                        JJSecondaryButton(
-                            onClick = { codecReportText = DeviceCodecInspector.formatReport(DeviceCodecInspector.inspect()) }
-                        ) {
+                        JJSecondaryButton(onClick = { showCodecReport = true }) {
                             Text(stringResource(R.string.codec_inspector_btn))
                         }
                     }
@@ -255,29 +251,7 @@ private fun LauncherScreen(
         }
     }
 
-    codecReportText?.let { report ->
-        JJAlertDialog(
-            onDismissRequest = { codecReportText = null },
-            title = { Text(stringResource(R.string.codec_inspector_dialog_title)) },
-            text = {
-                Text(text = report, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-            },
-            dismissButton = {
-                JJSecondaryButton(onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("JJPlayer Codec Report", report))
-                    Toast.makeText(context, R.string.copied_toast, Toast.LENGTH_SHORT).show()
-                }) {
-                    Text(stringResource(R.string.copy_report))
-                }
-            },
-            confirmButton = {
-                JJPrimaryButton(onClick = { codecReportText = null }) {
-                    Text(stringResource(R.string.close))
-                }
-            }
-        )
-    }
+    if (showCodecReport) CodecReportDialog { showCodecReport = false }
 }
 
 @Composable

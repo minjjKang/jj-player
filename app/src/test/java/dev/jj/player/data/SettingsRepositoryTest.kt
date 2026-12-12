@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -38,6 +39,14 @@ class SettingsRepositoryTest {
     @Before
     fun setUp() {
         repo = SettingsRepository(InMemoryPreferencesDataStore())
+    }
+
+    @Test
+    fun `reuses the settings flow while retaining fresh values`() = runBlocking {
+        val observed = repo.settings
+        repo.update { it.copy(keepScreenOn = false) }
+        assertSame(observed, repo.settings)
+        assertFalse(repo.current().keepScreenOn)
     }
 
     @Test

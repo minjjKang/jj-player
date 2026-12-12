@@ -8,12 +8,14 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +29,7 @@ import dev.jj.player.data.EndBehavior
 import dev.jj.player.data.ResumeMode
 import dev.jj.player.player.engine.AspectMode
 import dev.jj.player.player.engine.DecoderMode
+import dev.jj.player.player.engine.DeviceCodecInspector
 import dev.jj.player.media.trackLanguages
 import dev.jj.player.player.gesture.SwipeSeekRatio
 import dev.jj.player.ui.theme.JJAlertDialog
@@ -35,6 +38,8 @@ import dev.jj.player.ui.theme.JJPrimaryButton
 import dev.jj.player.ui.theme.JJSecondaryButton
 import dev.jj.player.ui.theme.JJShapes
 import dev.jj.player.ui.theme.jjOutlinedTextFieldColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal enum class ActiveChoiceDialog {
@@ -67,7 +72,7 @@ internal fun SettingsDialogs(
     settings: AppSettings,
     choiceDialog: ActiveChoiceDialog?,
     textDialog: ActiveTextDialog?,
-    codecReportText: String?,
+    showCodecReport: Boolean,
     crashLogText: String?,
     confirmClearHistory: Boolean,
     confirmReset: Boolean,
@@ -103,7 +108,7 @@ internal fun SettingsDialogs(
         )
     }
 
-    if (codecReportText != null) CodecReportDialog(codecReportText, onDismissCodecReport)
+    if (showCodecReport) CodecReportDialog(onDismissCodecReport)
     if (crashLogText != null) CrashLogDialog(crashLogText, onDismissCrashLog, onExportCrashLog, onDeleteCrashLog)
     if (confirmClearHistory) {
         ConfirmDialog(
@@ -275,17 +280,28 @@ private fun Context.copyTextWithToast(label: String, text: String, @StringRes to
 }
 
 @Composable
-private fun CodecReportDialog(report: String, onDismiss: () -> Unit) {
+internal fun CodecReportDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val result by produceState<Result<String>?>(null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { DeviceCodecInspector.formatReport(DeviceCodecInspector.inspect()) }
+        }
+    }
+    val report = result?.getOrNull()
     JJAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.codec_inspector_dialog_title)) },
-        text = { ReportText(report) },
+        text = {
+            if (result == null) CircularProgressIndicator()
+            else ReportText(report ?: stringResource(R.string.diagnostics_unavailable))
+        },
         dismissButton = {
-            JJSecondaryButton(onClick = {
-                context.copyTextWithToast("JJPlayer Codec Report", report, R.string.copied_toast)
-            }) {
-                Text(stringResource(R.string.copy_report))
+            if (report != null) {
+                JJSecondaryButton(onClick = {
+                    context.copyTextWithToast("JJPlayer Codec Report", report, R.string.copied_toast)
+                }) {
+                    Text(stringResource(R.string.copy_report))
+                }
             }
         },
         confirmButton = {

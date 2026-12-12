@@ -7,8 +7,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,9 +28,12 @@ class SettingsRepository private constructor(
 
     private val dataStore by lazy(store)
 
-    val settings: Flow<AppSettings> get() = dataStore.data.map { prefs ->
-        cache(prefs)
-        decode(prefs[SETTINGS_JSON_KEY])
+    // Keep one flow identity across recompositions and do snapshot/JSON work off the UI thread.
+    val settings: Flow<AppSettings> by lazy {
+        flow { emitAll(dataStore.data) }.map { prefs ->
+            cache(prefs)
+            decode(prefs[SETTINGS_JSON_KEY])
+        }.flowOn(Dispatchers.IO)
     }
 
     suspend fun startupSettings(): AppSettings {

@@ -15,18 +15,18 @@ import dev.jj.player.media.openAllFilesPermissionSettings
 import dev.jj.player.ui.theme.JJPlayerTheme
 import dev.jj.player.ui.theme.JJSystemBars
 import dev.jj.player.ui.theme.applyJJSystemBars
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SettingsActivity : ComponentActivity() {
 
     private lateinit var settingsRepo: SettingsRepository
-    private lateinit var mediaRepo: MediaStateRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyJJSystemBars()
         settingsRepo = SettingsRepository.getInstance(this)
-        mediaRepo = MediaStateRepository(AppDatabase.getInstance(this).mediaStateDao())
 
         setContent {
             val settings = settingsRepo.settings
@@ -45,7 +45,9 @@ class SettingsActivity : ComponentActivity() {
                     onImportJson = { raw -> settingsRepo.importJson(raw) },
                     onClearHistory = {
                         scope.launch {
-                            mediaRepo.deleteAll()
+                            withContext(Dispatchers.IO) {
+                                MediaStateRepository(AppDatabase.getInstance(applicationContext).mediaStateDao()).deleteAll()
+                            }
                             Toast.makeText(this@SettingsActivity, R.string.history_cleared_toast, Toast.LENGTH_SHORT).show()
                         }
                     },
