@@ -41,20 +41,29 @@ object AssWriter {
         appendLine("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
         for (cue in cues) {
             append("Dialogue: 0,")
-            append(formatAssTimestamp(cue.startMs))
+            appendAssTimestamp(cue.startMs)
             append(',')
-            append(formatAssTimestamp(cue.endMs))
+            appendAssTimestamp(cue.endMs)
             append(",Default,,0,0,0,,")
             appendLine(cue.assText)
         }
     }
 
-    fun formatAssTimestamp(ms: Long): String {
-        val safe = ms.coerceAtLeast(0L)
-        val hours = safe / 3_600_000L
-        val minutes = (safe % 3_600_000L) / 60_000L
-        val seconds = (safe % 60_000L) / 1_000L
-        val centis = (safe % 1_000L) / 10L
-        return String.format(Locale.US, "%d:%02d:%02d.%02d", hours, minutes, seconds, centis)
+    fun formatAssTimestamp(ms: Long): String = buildString { appendAssTimestamp(ms) }
+
+    private fun StringBuilder.appendAssTimestamp(ms: Long) {
+        val centis = ms.coerceAtLeast(0L) / 10
+        append(centis / 360_000)
+        append(':')
+        appendTwoDigits(centis / 6000 % 60)
+        append(':')
+        appendTwoDigits(centis / 100 % 60)
+        append('.')
+        appendTwoDigits(centis % 100)
+    }
+
+    private fun StringBuilder.appendTwoDigits(value: Long) {
+        if (value < 10) append('0')
+        append(value)
     }
 }

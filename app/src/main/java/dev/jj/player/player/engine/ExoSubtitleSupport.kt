@@ -85,32 +85,60 @@ internal class OverlappingSubtitleParser(
         output: Consumer<CuesWithTiming>
     ) {
         val collected = mutableListOf<CuesWithTiming>()
+        var ordered = true
+        var hasOverlap = false
+        var previousStartUs = Long.MIN_VALUE
+        var maxEndUs = Long.MIN_VALUE
         delegate.parse(data, offset, length, SubtitleParser.OutputOptions.allCues()) { sample ->
             collected += sample
+            if (sample.isTimed()) {
+                if (sample.startTimeUs < previousStartUs) ordered = false
+                if (sample.startTimeUs < maxEndUs) hasOverlap = true
+                previousStartUs = sample.startTimeUs
+                maxEndUs = maxOf(maxEndUs, sample.startTimeUs + sample.durationUs)
+            }
         }
-        if (collected.isEmpty()) return
-
-        val timed = mutableListOf<CuesWithTiming>()
-        val untimed = mutableListOf<CuesWithTiming>()
-        var hasOverlap = false
-        var maxEndUs = Long.MIN_VALUE
-        for (sample in collected) {
-            if (sample.startTimeUs == C.TIME_UNSET || sample.durationUs <= 0L || sample.durationUs == C.TIME_UNSET) {
-                untimed += sample
-                continue
-            }
-            if (sample.startTimeUs < maxEndUs) {
-                hasOverlap = true
-            }
-            val endUs = sample.startTimeUs + sample.durationUs
-            if (endUs > maxEndUs) {
-                maxEndUs = endUs
-            }
-            timed += sample
-        }
-
         if (!hasOverlap) {
             emitFiltered(collected, outputOptions, output)
+            return
+        }
+
+        val (timed, untimed) = collected.partition { it.isTimed() }
+        val merged = ArrayList<CuesWithTiming>(collected.size)
+        if (!ordered) {
+            // Keep author order within simultaneous cues even for out-of-order files.
+            mergeIntervals(timed, merged)
+        } else {
+            // A single overlap should not require indexing and rebuilding the entire movie.
+            var first = 0
+            while (first < timed.size) {
+                val sample = timed[first]
+                var endUs = sample.startTimeUs + sample.durationUs
+                var next = first + 1
+                while (next < timed.size && timed[next].startTimeUs < endUs) {
+                    val other = timed[next++]
+                    endUs = maxOf(endUs, other.startTimeUs + other.durationUs)
+                }
+                if (next == first + 1) {
+                    if (sample.cues.isNotEmpty()) merged += sample
+                } else {
+                    mergeIntervals(timed.subList(first, next), merged)
+                }
+                first = next
+            }
+        }
+        merged.addAll(untimed)
+        emitFiltered(merged, outputOptions, output)
+    }
+
+    private fun CuesWithTiming.isTimed() = startTimeUs != C.TIME_UNSET && durationUs > 0L
+
+    private fun mergeIntervals(timed: List<CuesWithTiming>, merged: MutableList<CuesWithTiming>) {
+        // Bilingual subtitles often share exact start and end times.
+        val first = timed.first()
+        if (timed.all { it.startTimeUs == first.startTimeUs && it.durationUs == first.durationUs }) {
+            val cues = timed.flatMap { it.cues }
+            if (cues.isNotEmpty()) merged += CuesWithTiming(cues, first.startTimeUs, first.durationUs)
             return
         }
 
@@ -126,7 +154,6 @@ internal class OverlappingSubtitleParser(
             }
         }
 
-        val merged = mutableListOf<CuesWithTiming>()
         val active = sortedMapOf<Int, Cue>()
         boundaries.forEach { (timeUs, changes) ->
             changes.ends.forEach(active::remove)
@@ -136,8 +163,6 @@ internal class OverlappingSubtitleParser(
                 merged += CuesWithTiming(active.values.toList(), timeUs, nextTimeUs - timeUs)
             }
         }
-        merged.addAll(untimed)
-        emitFiltered(merged, outputOptions, output)
     }
 
     private fun emitFiltered(

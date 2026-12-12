@@ -14,6 +14,7 @@ import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
+import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorInput
@@ -26,7 +27,9 @@ import androidx.media3.extractor.text.CueDecoder
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleExtractor
+import androidx.media3.extractor.text.SubtitleParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -162,6 +165,54 @@ class SubtitleCueStackingTest {
         } finally {
             extractor.release()
         }
+    }
+
+    @Test
+    fun onlyConnectedOverlapsAreRebuiltAndAbuttingCuesAreReused() {
+        val before = List(2_000) { sample("Single", it.toLong(), 1) }
+        val after = sample("Last", 2_009, 1)
+        val input = before + listOf(
+            sample("A", 2_000, 5),
+            sample("B", 2_001, 1),
+            sample("C", 2_004, 3),
+            sample("D", 2_007, 2),
+            sample("E", 2_007, 2),
+            after
+        )
+        val output = parseSamples(input)
+        before.forEachIndexed { i, original -> assertSame(original, output[i]) }
+        assertSame(after, output.last())
+        val tail = output.drop(before.size)
+        assertEquals(listOf(2_000L, 2_001L, 2_002L, 2_004L, 2_005L, 2_007L, 2_009L), tail.map { it.startTimeUs })
+        assertEquals(listOf("A", "AB", "A", "AC", "C", "DE", "Last"), tail.map { it.text() })
+    }
+
+    @Test
+    fun outOfOrderSamplesRetainAuthorStackingAndSeekOrder() {
+        val input = listOf(sample("A", 4, 3), sample("B", 1, 4), sample("C", 8, 1))
+        val output = parseSamples(input, SubtitleParser.OutputOptions.cuesAfterThenRemainingCuesBefore(4))
+        assertEquals(listOf(4L, 5L, 8L, 1L), output.map { it.startTimeUs })
+        assertEquals(listOf("AB", "A", "C", "B"), output.map { it.text() })
+    }
+
+    private fun sample(text: String, start: Long, duration: Long) =
+        CuesWithTiming(listOf(Cue.Builder().setText(text).build()), start, duration)
+
+    private fun CuesWithTiming.text() = cues.joinToString("") { it.text.toString() }
+
+    private fun parseSamples(
+        input: List<CuesWithTiming>,
+        options: SubtitleParser.OutputOptions = SubtitleParser.OutputOptions.allCues()
+    ): List<CuesWithTiming> {
+        val parser = OverlappingSubtitleParser(object : SubtitleParser {
+            override fun getCueReplacementBehavior() = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+
+            override fun parse(
+                data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions,
+                output: Consumer<CuesWithTiming>
+            ) = input.forEach(output::accept)
+        })
+        return buildList { parser.parse(byteArrayOf(), options) { add(it) } }
     }
 
     private fun readAll(extractor: Extractor, bytes: ByteArray) {

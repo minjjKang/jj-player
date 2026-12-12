@@ -48,4 +48,31 @@ class SamiParserTest {
         assertTrue(ass.contains("[Events]"))
         assertTrue(ass.contains("Dialogue: 0,0:00:00.50,0:00:03.00,Default,,0,0,0,,English line 1"))
     }
+
+    @Test
+    fun indexesMultipleLanguagesPerSyncAndKeepsClearCuesAsTimingBoundaries() {
+        val text = """
+            <SYNC Start=2000><P Class=ENCC>Second<P Class=krcc>&nbsp;
+            <SYNC Start=-1>untagged
+            <SYNC Start=500><P Class=KRCC>  하나   둘\N 셋  <P Class=ENCC>First
+            <SYNC Start=999999999999999999999><P Class=KRCC>invalid
+            <SYNC Start=2500><P Class=ENCC>&nbsp;
+        """.trimIndent()
+        val korean = SamiParser.parse(text)
+        assertEquals(listOf("ENCC", "KRCC", "DEFAULT"), korean.availableClasses)
+        assertEquals(listOf(SamiCue(500, 2000, "KRCC", "하나 둘\\N셋")), korean.cues)
+        assertEquals(
+            listOf(SamiCue(500, 2000, "ENCC", "First"), SamiCue(2000, 2500, "ENCC", "Second")),
+            SamiParser.parse(text, "encc").cues
+        )
+        assertEquals(listOf(SamiCue(0, 5000, "DEFAULT", "untagged")), SamiParser.parse(text, "DEFAULT").cues)
+    }
+
+    @Test
+    fun assTimestampsTruncateMillisecondsAndAllowLongDurations() {
+        assertEquals("0:00:00.00", AssWriter.formatAssTimestamp(-10))
+        assertEquals("0:00:00.09", AssWriter.formatAssTimestamp(99))
+        assertEquals("0:59:59.99", AssWriter.formatAssTimestamp(3_599_999))
+        assertEquals("10:01:02.03", AssWriter.formatAssTimestamp(36_062_030))
+    }
 }

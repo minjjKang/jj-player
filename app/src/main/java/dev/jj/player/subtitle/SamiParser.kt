@@ -29,6 +29,7 @@ object SamiParser {
     private val underlineCloseRegex = Regex("""</u>""", RegexOption.IGNORE_CASE)
     private val anyTagRegex = Regex("""<[^>]+>""")
     private val numericEntityRegex = Regex("""&#(x?[0-9a-fA-F]+);""")
+    private val whitespaceRegex = Regex("""\s+""")
 
     private val namedColors = mapOf(
         "white" to "FFFFFF",
@@ -52,38 +53,35 @@ object SamiParser {
         preferredClassOrder: List<String> = listOf("KRCC", "KO", "KOR", "ENCC")
     ): SamiParseResult {
         val bodyContent = extractBody(rawText)
-        val matches = syncRegex.findAll(bodyContent).toList()
-        if (matches.isEmpty()) {
-            return SamiParseResult(emptyList(), "", emptyList())
-        }
-
+        val sync = syncRegex.toPattern().matcher(bodyContent)
+        val paragraph = pClassRegex.toPattern().matcher("")
         val rawCuesByClass = linkedMapOf<String, MutableList<RawCue>>()
 
-        for (i in matches.indices) {
-            val match = matches[i]
-            val startMs = match.groupValues[1].toLongOrNull()?.coerceAtLeast(0L) ?: continue
-            val blockStart = match.range.last + 1
-            val blockEnd = if (i + 1 < matches.size) matches[i + 1].range.first else bodyContent.length
-            val block = bodyContent.substring(blockStart, blockEnd)
-
-            val pMatches = pClassRegex.findAll(block).toList()
-            if (pMatches.isEmpty()) {
-                val converted = convertHtmlToAss(block)
-                rawCuesByClass.getOrPut("DEFAULT") { mutableListOf() }
-                    .add(RawCue(startMs, "DEFAULT", converted))
-            } else {
-                for (pIdx in pMatches.indices) {
-                    val pMatch = pMatches[pIdx]
-                    val className = pMatch.groupValues[1].uppercase()
-                    val textStart = pMatch.range.last + 1
-                    val textEnd = if (pIdx + 1 < pMatches.size) pMatches[pIdx + 1].range.first else block.length
-                    val segment = block.substring(textStart, textEnd)
-                    val converted = convertHtmlToAss(segment)
+        // Index ranges in the original body. Only convert markup for the selected language.
+        fun indexBlock(startMs: Long, start: Int, end: Int) {
+            var className: String? = null
+            var textStart = start
+            paragraph.reset(bodyContent.substring(start, end))
+            while (paragraph.find()) {
+                if (className != null) {
                     rawCuesByClass.getOrPut(className) { mutableListOf() }
-                        .add(RawCue(startMs, className, converted))
+                        .add(RawCue(startMs, textStart, start + paragraph.start()))
                 }
+                className = requireNotNull(paragraph.group(1)).uppercase()
+                textStart = start + paragraph.end()
             }
+            rawCuesByClass.getOrPut(className ?: "DEFAULT") { mutableListOf() }
+                .add(RawCue(startMs, textStart, end))
         }
+
+        var startMs: Long? = null
+        var blockStart = 0
+        while (sync.find()) {
+            startMs?.let { indexBlock(it, blockStart, sync.start()) }
+            startMs = sync.group(1)?.toLongOrNull()?.coerceAtLeast(0L)
+            blockStart = sync.end()
+        }
+        startMs?.let { indexBlock(it, blockStart, bodyContent.length) }
 
         val availableClasses = rawCuesByClass.keys.toList()
         if (availableClasses.isEmpty()) {
@@ -91,19 +89,21 @@ object SamiParser {
         }
 
         val selectedClass = selectClass(availableClasses, preferredClass, preferredClassOrder)
-        val selectedRaw = rawCuesByClass[selectedClass].orEmpty().sortedBy { it.startMs }
+        val selectedRaw = rawCuesByClass.getValue(selectedClass)
+        selectedRaw.sortBy { it.startMs }
 
         val cues = mutableListOf<SamiCue>()
         for (i in selectedRaw.indices) {
             val current = selectedRaw[i]
-            if (current.assText.isBlank()) continue
+            val text = convertHtmlToAss(bodyContent.substring(current.textStart, current.textEnd))
+            if (text.isBlank()) continue
             val nextStart = if (i + 1 < selectedRaw.size) selectedRaw[i + 1].startMs else current.startMs + 5_000L
             val endMs = nextStart.coerceAtLeast(current.startMs + 100L)
             cues += SamiCue(
                 startMs = current.startMs,
                 endMs = endMs,
-                className = current.className,
-                assText = current.assText
+                className = selectedClass,
+                assText = text
             )
         }
 
@@ -141,6 +141,14 @@ object SamiParser {
     }
 
     internal fun convertHtmlToAss(html: String): String {
+        val converted = if ('<' in html) convertTags(html) else html
+        val text = if ('&' in converted) decodeHtmlEntities(converted) else converted
+        fun normalize(line: String) = line.replace(whitespaceRegex, " ").trim()
+        if ("\\N" !in text) return normalize(text)
+        return text.split("\\N").joinToString("\\N") { normalize(it) }
+    }
+
+    private fun convertTags(html: String): String {
         var text = html
             .replace("\r\n", " ")
             .replace("\n", " ")
@@ -161,16 +169,7 @@ object SamiParser {
         text = fontOpenRegex.replace(text, "")
         text = fontCloseRegex.replace(text) { "{\\c}" }
 
-        text = anyTagRegex.replace(text, "")
-        text = decodeHtmlEntities(text)
-
-        // Collapse multiple spaces while preserving \N line breaks
-        return text
-            .split("\\N")
-            .joinToString("\\N") { line ->
-                line.replace(Regex("\\s+"), " ").trim()
-            }
-            .trim()
+        return anyTagRegex.replace(text, "")
     }
 
     private fun toAssBgr(colorRaw: String): String? {
@@ -213,7 +212,7 @@ object SamiParser {
 
     private data class RawCue(
         val startMs: Long,
-        val className: String,
-        val assText: String
+        val textStart: Int,
+        val textEnd: Int
     )
 }
