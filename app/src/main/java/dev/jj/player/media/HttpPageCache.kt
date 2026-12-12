@@ -48,6 +48,12 @@ internal class HttpPageCache(
 
     @Volatile
     var scrubbing = false
+        set(value) {
+            synchronized(lock) {
+                field = value
+                if (!value) lock.notifyAll()
+            }
+        }
 
     @Volatile
     var length = -1L
@@ -70,13 +76,13 @@ internal class HttpPageCache(
     }
 
     /** Warm an inclusive GOP range without blocking the caller or duplicating in-flight pages. */
-    fun warmSeekRange(startOffset: Long, endOffset: Long, startup: Boolean = false) {
+    fun warmSeekRange(startOffset: Long, endOffset: Long, startup: Boolean = false, finalTarget: Boolean = false) {
         synchronized(lock) {
             if (closed || startOffset !in 0 until length || endOffset < startOffset) return
             val first = startOffset / PAGE_SIZE
             // A container may expose only a cluster offset. Prime a normal random-read window there.
             val endPage = if (startup && startOffset == endOffset) first + randomReadPages - 1 else endOffset / PAGE_SIZE
-            val budget = if (progressiveReadAhead && !scrubbing) MAX_SEEK_RANGE_PAGES else PREFETCH_PAGES
+            val budget = if (progressiveReadAhead && (!scrubbing || finalTarget)) MAX_SEEK_RANGE_PAGES else PREFETCH_PAGES
             val last = minOf(endPage, first + budget - 1, (length - 1) / PAGE_SIZE)
             val count = (last - first + 1).toInt()
             val striped = progressiveReadAhead && !loopback && count > PREFETCH_PAGES
@@ -199,7 +205,9 @@ internal class HttpPageCache(
             while (cursor <= last) {
                 val range = synchronized(lock) {
                     try {
-                        while (!closed && (demandReads > 0 || demandRanges > 0)) lock.wait()
+                        // A gap between drag previews is not idle bandwidth. Only resume
+                        // queued background work after the user settles or releases.
+                        while (!closed && (scrubbing || demandReads > 0 || demandRanges > 0)) lock.wait()
                     } catch (_: InterruptedException) {
                         return@execute
                     }

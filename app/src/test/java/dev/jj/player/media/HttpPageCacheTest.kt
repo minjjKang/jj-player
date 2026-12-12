@@ -1,6 +1,7 @@
 package dev.jj.player.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
@@ -12,6 +13,62 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class HttpPageCacheTest {
+    @Test
+    fun releaseWarmsFullRangeBeforeBackgroundReadersResume() {
+        val page = HttpPageCache.PAGE_SIZE
+        val finalRange = CountDownLatch(1)
+        val finishRange = CountDownLatch(1)
+        val background = CountDownLatch(1)
+        val origin = rangeOrigin(80 * page) { bounds ->
+            if (bounds == (8 * page until 72 * page)) {
+                finalRange.countDown()
+                check(finishRange.await(5, TimeUnit.SECONDS))
+            }
+            if (bounds.first == 76 * page) background.countDown()
+        }
+        HttpPageCache(origin, null, progressiveReadAhead = true, loopback = true).use { cache ->
+            cache.page(0)
+            cache.scrubbing = true
+            cache.prefetch(listOf(76L * page))
+            try {
+                cache.warmSeekRange(8L * page, 72L * page - 1, finalTarget = true)
+                cache.scrubbing = false
+                assertTrue(finalRange.await(3, TimeUnit.SECONDS))
+                assertFalse(background.await(100, TimeUnit.MILLISECONDS))
+            } finally {
+                finishRange.countDown()
+            }
+            assertTrue(background.await(3, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun scrubbingPausesBackgroundTrafficButAllowsSeekAndDemandReads() {
+        val page = HttpPageCache.PAGE_SIZE
+        val firstPrefetch = CountDownLatch(1)
+        val bothPrefetches = CountDownLatch(2)
+        val origin = rangeOrigin(24 * page) { bounds ->
+            if (bounds.first == 4 * page || bounds.first == 12 * page) {
+                firstPrefetch.countDown()
+                bothPrefetches.countDown()
+            }
+        }
+        HttpPageCache(origin, null, progressiveReadAhead = true).use { cache ->
+            cache.page(0)
+            cache.scrubbing = true
+            cache.prefetch(listOf(4L * page))
+            cache.prefetchRanges(listOf(12L * page until 16L * page))
+
+            cache.warmSeekRange(8L * page, 12L * page - 1)
+            assertEquals(page, cache.page(11).size)
+            assertEquals(page, cache.page(20).size)
+            assertFalse(firstPrefetch.await(100, TimeUnit.MILLISECONDS))
+
+            cache.scrubbing = false
+            assertTrue(bothPrefetches.await(3, TimeUnit.SECONDS))
+        }
+    }
+
     @Test
     fun startupGopRemainsQueuedWhenAllReadersAreBusy() {
         val page = HttpPageCache.PAGE_SIZE

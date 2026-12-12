@@ -1279,13 +1279,13 @@ internal class ExoPlayerEngine(
         }
     }
 
-    private fun warmSeekGop(positionMs: Long) {
+    private fun warmSeekGop(positionMs: Long, finalTarget: Boolean = false) {
         val pages = cache ?: return
         val range = keyframes.seekRange(positionMs, fast = false) ?: return
         if (range.first == range.last) {
             pages.warmSeek(range.first)
         } else {
-            pages.warmSeekRange(range.first, range.last)
+            pages.warmSeekRange(range.first, range.last, finalTarget = finalTarget)
         }
     }
 
@@ -1373,11 +1373,11 @@ internal class ExoPlayerEngine(
                 )
             }
         }
-        cache?.scrubbing = false
         awaitingSettledFrame = false
         scrubPlayback.commit(position, sync, liveFrameMs.takeUnless { it == C.TIME_UNSET },
             SystemClock.elapsedRealtime(), currentPositionMs(), samples?.precedingMs, samples?.followingMs) { chosen ->
-            if (!snap) warmSeekGop(chosen)
+            // Reserve the release range before commit exits scrub mode and wakes background readers.
+            if (!snap) warmSeekGop(chosen, finalTarget = true)
         }
     }
 
